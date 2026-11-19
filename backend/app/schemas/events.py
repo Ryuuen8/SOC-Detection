@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Host(BaseModel):
+    name: str | None = Field(default=None, max_length=255)
+    os: str | None = Field(default=None, max_length=100)
+
+
+class Source(BaseModel):
+    ip: str | None = Field(default=None, max_length=64)
+
+
+class Destination(BaseModel):
+    ip: str | None = Field(default=None, max_length=64)
+    port: int | None = None
+
+
+class Network(BaseModel):
+    protocol: Literal["tcp", "udp", "icmp", "http"] | None = None
+    tcp_flags: str | None = None
+
+
+class DNS(BaseModel):
+    query_name: str | None = None
+    query_type: str | None = None
+    response_code: str | None = None
+
+
+class Http(BaseModel):
+    method: str | None = None
+    path: str | None = None
+    status_code: int | None = None
+
+
+class Process(BaseModel):
+    name: str | None = None
+    command_line: str | None = None
+    target_name: str | None = None
+    access_mask: str | None = None
+    object_name: str | None = None
+
+
+class User(BaseModel):
+    name: str | None = Field(default=None, max_length=255)
+
+
+class SecurityEvent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    event_id: str = Field(default_factory=lambda: str(uuid4()), min_length=1, max_length=64)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    host: Host = Field(default_factory=Host)
+    source: Source = Field(default_factory=Source)
+    destination: Destination = Field(default_factory=Destination)
+    network: Network = Field(default_factory=Network)
+    dns: DNS = Field(default_factory=DNS)
+    http: Http = Field(default_factory=Http)
+    process: Process = Field(default_factory=Process)
+    user: User = Field(default_factory=User)
+    event_category: str = Field(default="authentication", alias="event.category", max_length=100)
+    event_outcome: Literal["failure", "success", "unknown", "blocked"] = Field(default="unknown", alias="event.outcome")
+    event_action: str | None = Field(default=None, alias="event.action")
+    event_code: str | None = Field(default=None, alias="event.code")
+    logon_type: str | None = None
+    raw_log: str = ""
+    labels: dict[str, Any] = Field(default_factory=dict)
+
+    def field_value(self, path: str) -> Any:
+        aliases = {"event.category": "event_category", "event.outcome": "event_outcome", "event.action": "event_action", "event.code": "event_code"}
+        if path in aliases:
+            return getattr(self, aliases[path], None)
+        current: Any = self
+        for piece in path.split("."):
+            piece = aliases.get(piece, piece)
+            current = current.get(piece) if isinstance(current, dict) else getattr(current, piece, None)
+        return current
+
+
+class Alert(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    alert_id: str = Field(default_factory=lambda: str(uuid4()))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    rule_id: str
+    rule_name: str
+    severity: int = Field(ge=1, le=15)
+    description: str = ""
+    mitre_tactic: str = "Credential Access"
+    mitre_technique: str = "T1110"
+    matched_events: list[str] = Field(default_factory=list)
+    source_ip: str | None = None
+    host_name: str | None = None
+    user_name: str | None = None
+    status: str = "open"
+    response: dict[str, Any] | None = None
+

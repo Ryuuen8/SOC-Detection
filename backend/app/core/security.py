@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import uuid
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+
+from app.alerts.store import get_api_key
+
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "120"))
+RATE_WINDOW_MS = 60_000
+API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+BEARER_SCHEME = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class ApiKeyPrincipal:
+    agent_id: str
+    source_name: str
+    is_admin: bool
+    key_hash: str
+
+
+async def authenticate(request: Request, x_api_key: str | None = Security(API_KEY_HEADER), bearer: HTTPAuthorizationCredentials | None = Security(BEARER_SCHEME)) -> ApiKeyPrincipal:
+    key = x_api_key or (bearer.credentials if bearer else None)
+    if not key:
+        raise HTTPException(status_code=401, detail="API key required", headers={"WWW-Authenticate": "Bearer"})
+    row = await get_api_key(key)
+    if row is None:
+        raise HTTPException(status_code=401, detail="Invalid or inactive API key", headers={"WWW-Authenticate": "Bearer"})
+    return ApiKeyPrincipal(agent_id=row.agent_id, source_name=row.source_name, is_admin=row.is_admin, key_hash=hashlib.sha256(key.encode("utf-8")).hexdigest())
+
+
+async def enforce_ingest_rate_limit(request: Request, principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:
+    remote_ip = request.client.host if request.client else "unknown"
+    bucket = hashlib.sha256(f"{principal.key_hash}|{remote_ip}".encode("utf-8")).hexdigest()
+    redis_key = f"siem:ratelimit:{bucket}"
+    script = """
+    local t = redis.call('TIME')
+    local now = t[1] * 1000 + math.floor(t[2] / 1000)
+    local window = tonumber(ARGV[1])
+    local limit = tonumber(ARGV[2])
+    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+    local count = redis.call('ZCARD', KEYS[1])
+    if count >= limit then
+      local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+      local retry = math.max(1, math.ceil((tonumber(oldest[2]) + window - now) / 1000))
+      return {0, retry}
+    end
+    redis.call('ZADD', KEYS[1], now, ARGV[3])
+    redis.call('PEXPIRE', KEYS[1], window + 1000)
+    return {1, 0}
+    """
+    result = await request.app.state.redis.eval(script, 1, redis_key, RATE_WINDOW_MS, RATE_LIMIT_PER_MINUTE, uuid.uuid4().hex)
+    if int(result[0]) == 0:
+        retry_after = int(result[1])
+        raise HTTPException(status_code=429, detail="Ingestion rate limit exceeded", headers={"Retry-After": str(retry_after)})
+    return principal
+
+
+async def require_admin(principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="Administrator API key required")
+    return principal

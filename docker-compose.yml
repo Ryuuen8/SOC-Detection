@@ -1,0 +1,86 @@
+services:
+  app:
+    build: ./backend
+    ports:
+      - "8000:8000"
+      - "514:514/udp"
+      - "514:514/tcp"
+    volumes:
+      - ./rules:/app/rules
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-siem}:${POSTGRES_PASSWORD:-siem-local-change-me}@postgres:5432/${POSTGRES_DB:-siem}
+      RULES_DIR: /app/rules
+      SYSLOG_HOST: 0.0.0.0
+      SYSLOG_PORT: 514
+      SIEM_ALLOWLIST: ${SIEM_ALLOWLIST:-}
+      BOOTSTRAP_API_KEY: ${BOOTSTRAP_API_KEY:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      MAX_PAYLOAD_BYTES: ${MAX_PAYLOAD_BYTES:-1048576}
+      STREAM_WORKERS: ${STREAM_WORKERS:-2}
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
+      RETENTION_SWEEP_SECONDS: ${RETENTION_SWEEP_SECONDS:-86400}
+    networks:
+      - default
+      - ssh_lab
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-siem}
+      POSTGRES_USER: ${POSTGRES_USER:-siem}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-siem-local-change-me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  ssh-test:
+    profiles: ["lab"]
+    build:
+      context: ./lab/sshd
+    environment:
+      LAB_SSH_USER: ${LAB_SSH_USER:-siemtest}
+      LAB_SSH_PASSWORD: ${LAB_SSH_PASSWORD:-change-this-lab-password}
+    networks:
+      - ssh_lab
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  ssh-client:
+    profiles: ["lab"]
+    build:
+      context: ./lab/client
+    networks:
+      - ssh_lab
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+networks:
+  default:
+  ssh_lab:
+    internal: true
+volumes:
+  redis_data:
+  postgres_data:

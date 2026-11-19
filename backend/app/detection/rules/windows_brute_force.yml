@@ -1,0 +1,44 @@
+title: Windows Repeated Failed Logons
+name: windows_failed_logon
+id: 9f4dd8a6-3dc8-4f7a-9a61-2bd15186b9df
+status: experimental
+description: Detects repeated failed Windows logons for the same account, which may indicate a password brute-force attempt.
+references:
+  - https://attack.mitre.org/techniques/T1110/
+author: My Detection Tool
+date: 2026-11-19
+tags:
+  - attack.credential_access
+  - attack.t1110
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4625
+    TargetUserName|exists: true
+  condition: selection
+falsepositives:
+  - Users mistyping passwords
+  - Applications or services using expired credentials
+level: medium
+
+---
+
+title: Windows Repeated Failed Logons Correlation
+id: 61bc0c98-85fd-4d2b-87ef-69d2f6d1c8de
+status: experimental
+description: Raises an alert when at least 10 failed Windows logons target the same account within five minutes.
+correlation:
+  type: event_count
+  rules:
+    - windows_failed_logon
+  group-by:
+    - TargetUserName
+  timespan: 5m
+  condition:
+    gte: 10
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1110
