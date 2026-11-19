@@ -191,8 +191,8 @@ def _apply_rules(app: FastAPI, correlator: Correlator, rules: list[dict[str, Any
 
 
 @app.get("/api/v1/alerts", response_model=list[Alert])
-async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None) -> list[Alert]:
-    return await list_alerts(limit, mitre_tactic, rule_id)
+async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None, tactic: str | None = None, technique: str | None = None) -> list[Alert]:
+    return await list_alerts(limit, tactic or mitre_tactic, rule_id, technique)
 
 
 @app.get("/api/v1/alerts/{alert_id}/events", response_model=list[SecurityEvent])

@@ -22,6 +22,7 @@ DEFAULT_RULES_DIR = _ROOT_RULES_DIR if _ROOT_RULES_DIR.is_dir() else _APP_RULES_
 class RuleDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     rule_id: str = Field(min_length=1, max_length=64)
+    rule_number: int | None = Field(default=None, ge=1)
     id: str | None = None
     title: str | None = None
     status: Literal["stable", "test", "experimental", "deprecated", "unsupported", "in-development"] | None = None
@@ -37,7 +38,8 @@ class RuleDefinition(BaseModel):
     mitre_tactic: str = "Credential Access"
     mitre_tactic_id: str | None = None
     mitre_technique: str = "T1110"
-    selection: dict[str, Any] = Field(min_length=1)
+    selection: dict[str, Any] = Field(default_factory=dict)
+    condition: str | list[str] | None = None
     timeframe: int = Field(default=60, gt=0)
     group_by: list[str] = Field(default_factory=list)
     threshold: int = Field(default=1, gt=0)
@@ -59,14 +61,19 @@ class RuleDefinition(BaseModel):
         if not isinstance(values, dict):
             return values
         values = dict(values)
+        if "rule_id" not in values and values.get("rule_number") is not None:
+            values["rule_id"] = str(values["rule_number"])
+        if values.get("rule_number") is None and str(values.get("rule_id", "")).isdigit():
+            values["rule_number"] = int(values["rule_id"])
         if "rule_id" not in values and values.get("id"):
             values["rule_id"] = values["id"]
         if "name" not in values and values.get("title"):
             values["name"] = values["title"]
         if "selection" not in values and isinstance(values.get("detection"), dict):
             detection = values["detection"]
-            selector_names = [key for key, value in detection.items() if key != "condition" and isinstance(value, dict)]
+            selector_names = [key for key, value in detection.items() if key != "condition" and isinstance(value, (dict, list))]
             condition = detection.get("condition", "selection")
+            values["condition"] = condition if isinstance(condition, str) else None
             if selector_names == [condition] or (isinstance(condition, str) and condition.strip() in selector_names):
                 values["selection"] = detection.get(condition.strip(), {}) if isinstance(condition, str) else detection.get(condition, {})
         if "severity" not in values and values.get("level"):
@@ -89,8 +96,17 @@ class RuleDefinition(BaseModel):
                 raise ValueError("id must be a UUIDv4")
         if self.detection:
             condition = self.detection.get("condition")
-            if not isinstance(condition, str) or condition not in self.detection:
-                raise ValueError("detection.condition must name a selector present in detection")
+            selectors = {key for key, value in self.detection.items() if key != "condition" and isinstance(value, (dict, list))}
+            if not isinstance(condition, (str, list)) or not selectors:
+                raise ValueError("detection.condition must reference at least one selector")
+            expressions = condition if isinstance(condition, list) else [condition]
+            for expression in expressions:
+                if not isinstance(expression, str):
+                    raise ValueError("detection.condition list entries must be strings")
+                words = re.findall(r"\(|\)|\band\b|\bor\b|\bnot\b|\bof\b|[A-Za-z_][A-Za-z0-9_*]*|\d+", expression, re.I)
+                references = [word for word in words if word.lower() not in {"and", "or", "not", "of", "all", "them", "1"} and word not in {"(", ")"}]
+                if not references or any(ref not in selectors and not (ref.endswith("*") and any(name.startswith(ref[:-1]) for name in selectors)) for ref in references):
+                    raise ValueError("detection.condition references an unknown selector")
         if self.tags and not any(re.fullmatch(r"attack\.[a-z0-9_]+(?:\.[0-9]{3})?", tag) for tag in self.tags):
             raise ValueError("Sigma ATT&CK tags must use the attack.<lowercase_namespace> format")
         if self.id is not None:

@@ -105,11 +105,11 @@ rules:
     condition: selection
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
-  level: high
+  level: medium
   tags:
   - attack.reconnaissance
   - attack.t1595.002
-  severity: 8
+  severity: 7
   mitre_tactic: Reconnaissance
   mitre_technique: T1595.002
   selection: *id003
@@ -138,7 +138,7 @@ rules:
   detection:
     selection: &id004
       event.category: web
-      http.path|re: (?i)^/(?:\.env|\.git/config|wp-login\.php|phpmyadmin|actuator/env|server-status|backup\.zip)(?:/|$)
+      http.path|re: (?i)^/(?:\.env|\.git/config|wp-login\.php|phpmyadmin|actuator/env|server-status|backup\.zip|swagger\.json)(?:[/?]|$)
     condition: selection
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
@@ -174,7 +174,9 @@ rules:
     category: dns
   detection:
     selection: &id005
-      event.category: network
+      event.category:
+      - dns
+      - network
       dns.query_type: AXFR
     condition: selection
   falsepositives:
@@ -209,7 +211,9 @@ rules:
     category: dns
   detection:
     selection: &id006
-      event.category: network
+      event.category:
+      - dns
+      - network
       dns.response_code: NXDOMAIN
     condition: selection
   falsepositives:

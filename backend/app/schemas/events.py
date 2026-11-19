@@ -31,11 +31,16 @@ class DNS(BaseModel):
     query_type: str | None = None
     response_code: str | None = None
 
+    @property
+    def question(self) -> dict[str, str | None]:
+        return {"name": self.query_name, "type": self.query_type}
+
 
 class Http(BaseModel):
     method: str | None = None
     path: str | None = None
     status_code: int | None = None
+    user_agent: str | None = None
 
 
 class Process(BaseModel):
@@ -44,6 +49,14 @@ class Process(BaseModel):
     target_name: str | None = None
     access_mask: str | None = None
     object_name: str | None = None
+    parent_name: str | None = None
+    target_image: str | None = None
+    granted_access: str | None = None
+
+
+class Winlog(BaseModel):
+    ticket_encryption_type: str | None = None
+    service_name: str | None = None
 
 
 class User(BaseModel):
@@ -61,17 +74,26 @@ class SecurityEvent(BaseModel):
     dns: DNS = Field(default_factory=DNS)
     http: Http = Field(default_factory=Http)
     process: Process = Field(default_factory=Process)
+    winlog: Winlog = Field(default_factory=Winlog)
     user: User = Field(default_factory=User)
     event_category: str = Field(default="authentication", alias="event.category", max_length=100)
     event_outcome: Literal["failure", "success", "unknown", "blocked"] = Field(default="unknown", alias="event.outcome")
     event_action: str | None = Field(default=None, alias="event.action")
     event_code: str | None = Field(default=None, alias="event.code")
+    mitre_tactic: str | None = None
+    mitre_technique: str | None = None
+    rule_uuid: str | None = None
+    references: list[str] = Field(default_factory=list)
     logon_type: str | None = None
     raw_log: str = ""
     labels: dict[str, Any] = Field(default_factory=dict)
 
     def field_value(self, path: str) -> Any:
         aliases = {"event.category": "event_category", "event.outcome": "event_outcome", "event.action": "event_action", "event.code": "event_code"}
+        if path == "dns.question.name":
+            return self.dns.query_name
+        if path == "dns.question.type":
+            return self.dns.query_type
         if path in aliases:
             return getattr(self, aliases[path], None)
         current: Any = self
@@ -86,6 +108,10 @@ class Alert(BaseModel):
     alert_id: str = Field(default_factory=lambda: str(uuid4()))
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     rule_id: str
+    rule_uuid: str | None = None
+    references: list[str] = Field(default_factory=list)
+    correlated_rule_ids: list[str] = Field(default_factory=list)
+    mitre_techniques: list[str] = Field(default_factory=list)
     rule_name: str
     severity: int = Field(ge=1, le=15)
     description: str = ""

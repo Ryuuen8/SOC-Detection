@@ -46,6 +46,10 @@ class NormalizedEventRow(Base):
     user_name: Mapped[str | None] = mapped_column(String(255), index=True)
     event_category: Mapped[str] = mapped_column(String(100), index=True)
     event_outcome: Mapped[str] = mapped_column(String(32), index=True)
+    mitre_tactic: Mapped[str | None] = mapped_column(String(100))
+    mitre_technique: Mapped[str | None] = mapped_column(String(32))
+    rule_uuid: Mapped[str | None] = mapped_column(String(36))
+    references: Mapped[str] = mapped_column("rule_references", Text, default="[]")
     event_payload: Mapped[str] = mapped_column(Text)
     raw_log: Mapped[str] = mapped_column(Text, default="")
 
@@ -55,6 +59,10 @@ class AlertRow(Base):
     alert_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     rule_id: Mapped[str] = mapped_column(String(64), index=True)
+    rule_uuid: Mapped[str | None] = mapped_column(String(36))
+    references: Mapped[str] = mapped_column("rule_references", Text, default="[]")
+    correlated_rule_ids: Mapped[str] = mapped_column(Text, default="[]")
+    mitre_techniques: Mapped[str] = mapped_column(Text, default="[]")
     rule_name: Mapped[str] = mapped_column(String(200))
     severity: Mapped[int] = mapped_column(Integer)
     description: Mapped[str] = mapped_column(Text, default="")
@@ -87,15 +95,18 @@ async def init_db() -> None:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         # Upgrade databases created before reconnaissance fields existed.
-        if engine.url.get_backend_name() == "sqlite":
-            columns = {row[1] for row in (await connection.exec_driver_sql("PRAGMA table_info(normalized_events)")).all()}
-            additions = {"destination_ip": "VARCHAR(64)", "destination_port": "INTEGER", "http_path": "TEXT", "http_status_code": "INTEGER", "process_command_line": "TEXT"}
-            for name, kind in additions.items():
-                if name not in columns:
-                    await connection.exec_driver_sql(f"ALTER TABLE normalized_events ADD COLUMN {name} {kind}")
-        elif engine.url.get_backend_name() == "postgresql":
-            for name, kind in (("destination_ip", "VARCHAR(64)"), ("destination_port", "INTEGER"), ("http_path", "TEXT"), ("http_status_code", "INTEGER"), ("process_command_line", "TEXT")):
-                await connection.exec_driver_sql(f"ALTER TABLE normalized_events ADD COLUMN IF NOT EXISTS {name} {kind}")
+        additions = {
+            "normalized_events": {"destination_ip": "VARCHAR(64)", "destination_port": "INTEGER", "http_path": "TEXT", "http_status_code": "INTEGER", "process_command_line": "TEXT", "mitre_tactic": "VARCHAR(100)", "mitre_technique": "VARCHAR(32)", "rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'"},
+            "alerts": {"rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'", "correlated_rule_ids": "TEXT DEFAULT '[]'", "mitre_techniques": "TEXT DEFAULT '[]'"},
+        }
+        for table, columns_to_add in additions.items():
+            for name, kind in columns_to_add.items():
+                if engine.url.get_backend_name() == "sqlite":
+                    columns = {row[1] for row in (await connection.exec_driver_sql(f"PRAGMA table_info({table})")).all()}
+                    if name not in columns:
+                        await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                elif engine.url.get_backend_name() == "postgresql":
+                    await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {kind}")
 
 
 async def ensure_bootstrap_key(value: str | None) -> None:
@@ -139,7 +150,7 @@ def _event_row(event: SecurityEvent) -> dict[str, Any]:
     raw_log = event.raw_log.replace("\x00", "\\0")
     payload = event.model_dump(by_alias=True)
     payload["raw_log"] = raw_log
-    return {"event_id": event.event_id, "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": raw_log}
+    return {"event_id": event.event_id, "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "mitre_tactic": event.mitre_tactic, "mitre_technique": event.mitre_technique, "rule_uuid": event.rule_uuid, "references": json.dumps(event.references), "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": raw_log}
 
 
 async def persist_events(events: list[SecurityEvent]) -> None:
@@ -162,7 +173,7 @@ async def save_alert(alert: Alert) -> None:
     async with SessionLocal() as session:
         row = await session.get(AlertRow, alert.alert_id)
         if row is None:
-            row = AlertRow(**{**alert.model_dump(exclude={"matched_events", "response"}), "matched_events": json.dumps(alert.matched_events), "response": json.dumps(alert.response) if alert.response else None})
+            row = AlertRow(**{**alert.model_dump(exclude={"matched_events", "response", "references", "correlated_rule_ids", "mitre_techniques"}), "references": json.dumps(alert.references), "correlated_rule_ids": json.dumps(alert.correlated_rule_ids), "mitre_techniques": json.dumps(alert.mitre_techniques), "matched_events": json.dumps(alert.matched_events), "response": json.dumps(alert.response) if alert.response else None})
             session.add(row)
             await session.flush()
         existing = set((await session.scalars(select(AlertEventRow.event_id).where(AlertEventRow.alert_id == alert.alert_id))).all())
@@ -180,13 +191,14 @@ async def save_alert(alert: Alert) -> None:
 
 
 def _alert_model(row: AlertRow) -> Alert:
-    return Alert(alert_id=row.alert_id, timestamp=row.timestamp, rule_id=row.rule_id, rule_name=row.rule_name, severity=row.severity, description=row.description, mitre_tactic=row.mitre_tactic, mitre_technique=row.mitre_technique, matched_events=json.loads(row.matched_events), source_ip=row.source_ip, host_name=row.host_name, user_name=row.user_name, status=row.status, response=json.loads(row.response) if row.response else None)
+    return Alert(alert_id=row.alert_id, timestamp=row.timestamp, rule_id=row.rule_id, rule_uuid=row.rule_uuid, references=json.loads(row.references or "[]"), correlated_rule_ids=json.loads(row.correlated_rule_ids or "[]"), mitre_techniques=json.loads(row.mitre_techniques or "[]"), rule_name=row.rule_name, severity=row.severity, description=row.description, mitre_tactic=row.mitre_tactic, mitre_technique=row.mitre_technique, matched_events=json.loads(row.matched_events), source_ip=row.source_ip, host_name=row.host_name, user_name=row.user_name, status=row.status, response=json.loads(row.response) if row.response else None)
 
 
-async def list_alerts(limit: int = 100, mitre_tactic: str | None = None, rule_id: str | None = None) -> list[Alert]:
+async def list_alerts(limit: int = 100, mitre_tactic: str | None = None, rule_id: str | None = None, mitre_technique: str | None = None) -> list[Alert]:
     statement = select(AlertRow)
     if mitre_tactic: statement = statement.where(AlertRow.mitre_tactic == mitre_tactic)
     if rule_id: statement = statement.where(AlertRow.rule_id == rule_id)
+    if mitre_technique: statement = statement.where(AlertRow.mitre_technique == mitre_technique)
     async with SessionLocal() as session:
         rows = (await session.scalars(statement.order_by(AlertRow.timestamp.desc()).limit(limit))).all()
         return [_alert_model(row) for row in rows]
