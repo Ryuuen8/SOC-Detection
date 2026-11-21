@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { getEvents, getSavedApiKey, saveApiKey } from '../../shared/api/client.js'
+import { getEvents } from '../../shared/api/client.js'
+import { useApiKey } from '../../shared/api/ApiKeyContext.jsx'
 
 function outcomeTone(outcome) {
   if (outcome === 'failure' || outcome === 'blocked') return 'event-outcome--bad'
@@ -8,16 +9,18 @@ function outcomeTone(outcome) {
 }
 
 export default function Events() {
-  const [apiKey, setApiKey] = useState(getSavedApiKey)
+  const { apiKey, setApiKey: saveKey } = useApiKey()
+  const [keyDraft, setKeyDraft] = useState(apiKey)
   const [filters, setFilters] = useState({ category: '', source_ip: '', destination_port: '', http_path: '' })
   const [events, setEvents] = useState([])
   const [state, setState] = useState('idle')
   const [error, setError] = useState('')
 
   const load = useCallback(async (query = filters) => {
-    if (!getSavedApiKey()) {
+    if (!apiKey) {
       setState('idle')
-      setError('Enter an API key to search normalized events.')
+      setEvents([])
+      setError('Save an analyst API key in the top bar to search normalized events.')
       return
     }
     setState('loading')
@@ -30,17 +33,18 @@ export default function Events() {
       setError(reason.message === 'Request failed (401)' ? 'The API key was rejected. Check the key and save it again.' : `${reason.message}. Check that the backend is running.`)
       setState('error')
     }
-  }, [filters])
+  }, [filters, apiKey])
 
   useEffect(() => {
-    if (getSavedApiKey()) load({ category: '', source_ip: '', destination_port: '', http_path: '' })
-  }, [])
+    if (apiKey) load({ category: '', source_ip: '', destination_port: '', http_path: '' })
+    else { setEvents([]); setState('idle'); setError('Save an analyst API key in the top bar to search normalized events.') }
+  }, [apiKey]) // key changes should reload without depending on filter edits
+  useEffect(() => { setKeyDraft(apiKey) }, [apiKey])
 
   const updateFilter = (key, value) => setFilters((current) => ({ ...current, [key]: value }))
   const submitKey = (event) => {
     event.preventDefault()
-    saveApiKey(apiKey)
-    load()
+    saveKey(keyDraft)
   }
   const submitFilters = (event) => {
     event.preventDefault()
@@ -53,10 +57,10 @@ export default function Events() {
 
     <form className="panel api-key-panel" onSubmit={submitKey}>
       <label htmlFor="analyst-api-key">Analyst API key</label>
-      <input id="analyst-api-key" autoComplete="off" onChange={(event) => setApiKey(event.target.value)} placeholder="Paste an API key with event search access" type="password" value={apiKey} />
+      <input id="analyst-api-key" autoComplete="off" onChange={(event) => setKeyDraft(event.target.value)} placeholder="Paste an API key with event search access" type="password" value={keyDraft} />
       <button className="secondary-button" type="submit">Save key</button>
-      {apiKey && <button className="text-button" onClick={() => { setApiKey(''); saveApiKey(''); setEvents([]); setError('API key removed from this browser.') }} type="button">Clear</button>}
-      <span className="form-hint">Stored in this browser only; sent in the X-API-Key header.</span>
+      {apiKey && <button className="text-button" onClick={() => { setKeyDraft(''); saveKey('') }} type="button">Clear</button>}
+      <span className="form-hint">Shared with the top bar; stored in this browser only and sent in the X-API-Key header.</span>
     </form>
 
     <form className="panel event-filter-panel" onSubmit={submitFilters}>

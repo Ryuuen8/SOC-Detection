@@ -10,7 +10,12 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 
 from app.alerts.store import get_api_key
 
-RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "120"))
+def _rate_limit_per_minute() -> int:
+    # INGEST_RATE_LIMIT_PER_MIN is the documented name; the older name is still accepted.
+    return int(os.getenv("INGEST_RATE_LIMIT_PER_MIN", os.getenv("RATE_LIMIT_PER_MINUTE", "120")))
+
+
+RATE_LIMIT_PER_MINUTE = _rate_limit_per_minute()
 RATE_WINDOW_MS = 60_000
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 BEARER_SCHEME = HTTPBearer(auto_error=False)

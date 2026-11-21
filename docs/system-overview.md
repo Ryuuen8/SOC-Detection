@@ -12,7 +12,7 @@ The current detection focus is three MITRE ATT&CK tactics:
 | Credential Access | TA0006 | Brute force, password spraying, credential dumping indicators, credential files, Kerberos roasting |
 | Discovery | TA0007 | Host/account command bursts, BloodHound/LDAP, SMB share enumeration |
 
-It is designed for local Docker Compose use and development. It is not a managed SOC service, a full endpoint agent, or a complete Sigma rule translation engine. Rules are Sigma-shaped and use the project’s local correlation extensions.
+It is designed for local Docker Compose use and development. It is not a managed SOC service, a full endpoint agent, or a complete Sigma rule translation engine. Rules are Sigma-shaped and use the project’s local correlation extensions. The long-term target and full MITRE ATT&CK roadmap are recorded in [Project scope and roadmap](project-scope-and-roadmap.md).
 
 ## 2. Main Components
 
@@ -65,7 +65,7 @@ flowchart LR
 
 ## 3. Event Flow
 
-1. **A source sends telemetry.** HTTP/JSON agents and web apps use `POST /api/v1/ingest`. Network devices and host log forwarders can send Syslog to UDP or TCP port 514. FastAPI 403/404 responses are also published as web events, which allows fuzzing against this backend to be detected.
+1. **A source sends telemetry.** HTTP/JSON agents and web apps use `POST /api/v1/ingest`. Network devices and host log forwarders can send Syslog to UDP or TCP port 514. FastAPI access telemetry (all HTTP responses, with the full path/query and user agent) is published as web events, which allows fuzzing against this backend to be detected.
 2. **The collector writes to Redis Streams.** The HTTP route returns `202 Accepted` after Redis accepts the raw envelope into `stream:raw_events`. Syslog records use the same stream. This separates collection from rule evaluation.
 3. **A worker normalizes the record.** The `siem-workers` consumer group reads stream entries and runs the decoders. Supported formats include Linux SSH/PAM and audit records, Windows Security XML/JSON events, Sysmon-style process data, firewall logs, web access logs, and DNS query logs.
 4. **The event is persisted and evaluated.** Normalized events are inserted in batches into `normalized_events`; then each event is evaluated against the active rule snapshot. Detection windows are stored in Redis sorted sets.
@@ -138,14 +138,14 @@ The event-search endpoint supports time range, category, source, host, user, des
 | --- | --- | --- |
 | `POST /api/v1/ingest` | Submit one JSON event or raw log encoded as a JSON string | Agent API key (`X-API-Key` or Bearer token) |
 | `POST /api/v1/events` | Ingestion alias | Agent API key |
-| `GET /api/v1/alerts` | List/filter persisted alerts | No key required by the current route |
+| `GET /api/v1/alerts` | List/filter persisted alerts | API key required |
 | `GET /api/v1/events` | Search normalized event history | API key required |
 | `GET /api/v1/alerts/{alert_id}/events` | Return events linked to one alert | API key required |
-| `GET /api/v1/rules` | View the active rule snapshot | No key required by the current route |
+| `GET /api/v1/rules` | View the active rule snapshot | API key required |
 | `POST /api/v1/admin/rules/reload` | Validate and hot-reload rule files | Admin API key required |
 | `GET /api/v1/health` | Check Redis connectivity | No key required |
 
-Ingestion is protected by a Redis-backed per-key/source-IP sliding-window limit (`RATE_LIMIT_PER_MINUTE`, default 120 per minute) and a request body limit (`MAX_PAYLOAD_BYTES`, default 1 MiB). A rate-limit response is `429` with `Retry-After`; oversized payloads receive `413`.
+Ingestion is protected by a Redis-backed per-key/source-IP sliding-window limit (`INGEST_RATE_LIMIT_PER_MIN`, default 120 per minute; the older `RATE_LIMIT_PER_MINUTE` name is still accepted) and a request body limit (`MAX_PAYLOAD_BYTES`, default 1 MiB). A rate-limit response is `429` with `Retry-After`; oversized payloads receive `413`.
 
 ## 8. Connecting an Application or Agent
 
@@ -201,7 +201,7 @@ The Compose stack publishes API port 8000 and Syslog UDP/TCP port 514. Restrict 
 ## 10. Current Scope and Boundaries
 
 - The project provides collectors and decoders; it does not automatically install endpoint agents or configure Linux auditd, Sysmon, firewalls, DNS servers, or web applications to send telemetry.
-- HTTP agent ingestion requires an API key. Syslog is unauthenticated and should be limited to trusted network sources.
+- All HTTP API endpoints except `GET /api/v1/health` require an API key (the analyst UI saves one from the top bar, shared with its Events page). Syslog is unauthenticated and should be limited to trusted network sources.
 - The active-response channel publishes action payloads; this application does not itself modify iptables, UFW, Windows Firewall, or Vercel configuration.
 - The local rule format supports the listed selectors, modifiers, and correlation extensions. It is not a general Sigma compiler and does not implement arbitrary Sigma condition expressions or all Sigma backends.
 - Frontend investigation pages present triage candidates; case creation, analyst notes, and a full ticketing workflow are not implemented in the backend.
@@ -209,7 +209,12 @@ The Compose stack publishes API port 8000 and Syslog UDP/TCP port 514. Restrict 
 
 ## 11. Further Documentation
 
+- [Project scope and roadmap](project-scope-and-roadmap.md)
+- [Original SIEM/SOC blueprint (reference)](siem-soc-blueprint.md)
+- [Agent Manager Plan](agent-manager-plan.md)
+- [IP Tracker / Attack Intelligence Plan](ip-tracker-plan.md)
 - [Backend setup and API guide](siem-backend.md)
+- [Authentication decision: API keys now, SSO/OIDC later](authentication-decision.md)
 - [Repository overview](../README.md)
 - [Backend developer setup](../backend/README.md)
 - [Frontend developer setup and page descriptions](../frontend/README.md)

@@ -11,6 +11,8 @@ from app.schemas.events import Alert, SecurityEvent
 
 RULES_PATH = DEFAULT_RULES_DIR
 ALERT_OUTBOX = "stream:alerts_outbox"
+# Only these brute-force detections prime the recent-IP/user sets consumed by rule 1004.
+RECENT_PRIMING_RULE_IDS = {"1001", "1002", "1003"}
 EMIT_ALERT_SCRIPT = """
 local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[2])
 if not claimed then return 0 end
@@ -48,6 +50,12 @@ class Correlator:
             return any(address in network for network in self.allowlist)
         except ValueError:
             return False
+
+    @staticmethod
+    def _recent_keys(event: SecurityEvent, rule: dict[str, Any]) -> list[str]:
+        if str(rule.get("rule_id")) not in RECENT_PRIMING_RULE_IDS:
+            return []
+        return [f"siem:recent:ip:{event.source.ip}" if event.source.ip else "", f"siem:recent:user:{event.user.name}" if event.user.name else ""]
 
     @staticmethod
     def _matches(event: SecurityEvent, selection: dict[str, Any]) -> bool:
@@ -221,10 +229,9 @@ class Correlator:
                     group_values = [(field, event.field_value(field)) for field in variant.get("group_by", []) if event.field_value(field) not in (None, "")]
                     group = "|".join(f"{field}={value}" for field, value in group_values) or f"event={event.event_id}"
                     cooldown_key = f"siem:cooldown:{rule['rule_id']}:{group}:event:{event.event_id}"
-                    recent_ip = f"siem:recent:ip:{ip}" if ip else ""
-                    recent_user = f"siem:recent:user:{event.user.name}" if event.user.name else ""
+                    recent_keys = self._recent_keys(event, rule)
                     alert = self._alert(rule, event, [event.event_id])
-                    if await self._emit_alert(alert, cooldown_key, int(variant.get("cooldown") or 60), [event.event_id], [recent_ip, recent_user]):
+                    if await self._emit_alert(alert, cooldown_key, int(variant.get("cooldown") or 60), [event.event_id], recent_keys):
                         alerts.append(alert)
                     continue
                 groupings = [[(field, event.field_value(field))] for field in variant["group_by"] if event.field_value(field) not in (None, "")] if variant.get("group_mode") == "any" else [[(field, event.field_value(field)) for field in variant["group_by"] if event.field_value(field) not in (None, "")]]
@@ -258,15 +265,14 @@ class Correlator:
                         continue
                     cooldown_key = f"siem:cooldown:{rule['rule_id']}:{group}{variant_key}"
                     ids = [v.split("|", 1)[0] for v in values]
-                    recent_ip = f"siem:recent:ip:{ip}" if ip else ""
-                    recent_user = f"siem:recent:user:{event.user.name}" if event.user.name else ""
+                    recent_keys = self._recent_keys(event, rule)
                     alert = self._alert(rule, event, ids[-100:])
-                    if await self._emit_alert(alert, cooldown_key, int(variant.get("cooldown") or variant["timeframe"]), ids[-100:], [recent_ip, recent_user]):
+                    if await self._emit_alert(alert, cooldown_key, int(variant.get("cooldown") or variant["timeframe"]), ids[-100:], recent_keys):
                         alerts.append(alert)
                         if ip:
                             await self.redis.sadd(f"siem:chain:{ip}", str(rule["rule_id"]))
                             await self.redis.expire(f"siem:chain:{ip}", 900)
-                        if str(rule["rule_id"]) in {"1001", "1002", "1003"} and ip:
+                        if str(rule["rule_id"]) in RECENT_PRIMING_RULE_IDS and ip:
                             recent = await self.redis.smembers(f"siem:chain:{ip}")
                             chain_ids = {v.decode() if isinstance(v, bytes) else str(v) for v in recent}
                             if chain_ids.intersection({"2001", "2002", "2003", "2004"}):

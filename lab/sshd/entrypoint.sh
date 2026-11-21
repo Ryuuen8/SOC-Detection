@@ -12,7 +12,9 @@ case "$lab_password" in
 esac
 
 sed -i "s/^AllowUsers .*/AllowUsers ${lab_user}/" /etc/ssh/sshd_config
-useradd --create-home --shell /bin/sh "$lab_user"
+if ! id -u "$lab_user" >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/sh "$lab_user"
+fi
 printf '%s:%s\n' "$lab_user" "$lab_password" | chpasswd
 ssh-keygen -A
 rsyslogd

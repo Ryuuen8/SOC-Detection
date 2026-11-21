@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import StatusBadge from '../../shared/components/StatusBadge.jsx'
 import { getRules } from '../../shared/api/client.js'
+import { useApiKey } from '../../shared/api/ApiKeyContext.jsx'
 
 function ruleThreshold(rule) {
   const distinct = rule.distinct_threshold
@@ -12,6 +13,7 @@ function ruleThreshold(rule) {
 }
 
 export default function Detections() {
+  const { apiKey } = useApiKey()
   const [rules, setRules] = useState([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -19,9 +21,17 @@ export default function Detections() {
   const [query, setQuery] = useState('')
   useEffect(() => {
     let active = true
+    if (!apiKey) {
+      setRules([])
+      setError('Save an analyst API key in the top bar to load rules')
+      setLoading(false)
+      return () => { active = false }
+    }
+    setLoading(true)
+    setError('')
     getRules().then((data) => { if (active) setRules(data) }).catch((reason) => { if (active) setError(reason.message) }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [])
+  }, [apiKey])
 
   const tactics = useMemo(() => [...new Set(rules.map((rule) => rule.mitre_tactic).filter(Boolean))].sort(), [rules])
   const visible = useMemo(() => rules.filter((rule) => {

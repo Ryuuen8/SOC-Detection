@@ -24,6 +24,6 @@ export default function Sources() {
       <article className="panel source-card"><div className="source-card-head"><span className="source-icon">⌁</span><StatusBadge tone={tone}>{status === 'available' ? 'Listener started' : status === 'unavailable' ? 'Offline' : 'Checking'}</StatusBadge></div><div className="rule-id">SYSLOG · RFC STYLE</div><h2>Syslog forwarders</h2><p>Send line-oriented logs over UDP or TCP. SSH/PAM, firewall drops, web access, and host process events normalize into the SIEM.</p><div className="source-endpoint"><span>UDP</span><code>localhost:514</code></div><div className="source-endpoint"><span>TCP</span><code>localhost:514</code></div></article>
     </section>
     <section className="panel setup-panel"><div><div className="eyebrow">QUICK START</div><h2>Send a test authentication failure</h2><p>Replace the token with an active agent API key.</p></div><pre><code>{ingestExample}</code></pre></section>
-    <section className="panel event-access-note"><strong>Event search</strong><span>Open Events and save an analyst API key in this browser to search normalized records by category, source IP, destination port, or HTTP path.</span></section>
+    <section className="panel event-access-note"><strong>Analyst API key</strong><span>Save an analyst API key in the top bar (or on the Events page) to load the overview, alerts, detections, investigations, and event search. The key stays in this browser and is sent in the X-API-Key header.</span></section>
   </main>
 }

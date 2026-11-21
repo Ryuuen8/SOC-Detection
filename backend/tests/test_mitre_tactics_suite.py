@@ -159,5 +159,8 @@ def test_windows_dns_audit_and_access_decoders():
     assert xml.event_code == "4769" and xml.labels["ticket_encryption_type"] == "0x17"
     bind = decode_event('Nov 19 dns01 named[42]: client 198.51.100.94#53000: query: example.test IN AXFR +')
     assert bind.dns.query_type == "AXFR" and bind.source.ip == "198.51.100.94"
+    coredns = decode_event('[INFO] 198.51.100.95:54321 - 12345 "A IN example.test. udp 41 false 512" NOERROR qr,aa,rd 116 0.001234s')
+    assert coredns.event_category == "dns" and coredns.source.ip == "198.51.100.95"
+    assert coredns.dns.query_type == "A" and coredns.dns.response_code == "NOERROR"
     audit_file = decode_event('type=PATH msg=audit(1.0:2): item=0 name="/etc/shadow" inode=123 auid=1000 comm="cat" exe="/usr/bin/cat"')
     assert audit_file.event_category == "process" and "/etc/shadow" in audit_file.process.command_line

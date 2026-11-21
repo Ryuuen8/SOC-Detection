@@ -11,8 +11,15 @@ from defusedxml import ElementTree
 from app.schemas.events import SecurityEvent
 
 _SSH_FAIL = re.compile(r"Failed password for (invalid user )?(?P<user>\S+) from (?P<ip>[\da-fA-F:.]+)")
+_SSH_SUCCESS = re.compile(r"Accepted (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(?P<user>\S+) from (?P<ip>[\da-fA-F:.]+)", re.I)
 _SSH_INVALID = re.compile(r"Invalid user (?P<user>\S+) from (?P<ip>[\da-fA-F:.]+)")
 _PAM_FAIL = re.compile(r"authentication failure;.*?rhost=(?P<ip>\S+).*?user=(?P<user>\S+)")
+_SSH_PATTERNS = (
+    (_SSH_FAIL, "failure", "ssh_login_failure"),
+    (_SSH_SUCCESS, "success", "ssh_login_success"),
+    (_SSH_INVALID, "failure", "ssh_login_failure"),
+    (_PAM_FAIL, "failure", "ssh_login_failure"),
+)
 _GENERIC = re.compile(r"(?P<ip>(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{3,})\s+.*?(?:user|account)[=: ]+(?P<user>[\w.@\\-]+).*?(?P<result>failed|failure|denied|success|accepted)", re.I)
 _SYSLOG_HOST = re.compile(r"^(?:<\d+>)?(?:[A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+)?(?P<host>[\w.-]+)\s+sshd(?:\[\d+\])?:", re.I)
 _FIREWALL_SRC = re.compile(r"\bSRC=(?P<value>[\da-fA-F:.]+)", re.I)
@@ -26,6 +33,8 @@ _AUDITD_EXEC = re.compile(r"(?:^|\s)(?:type=EXECVE|COMMAND=|SYSCALL=execve)", re
 _DNS_QUERY = re.compile(r"(?:(?:client|from)\s+)?(?P<ip>(?:\d{1,3}\.){3}\d{1,3})(?:#\d+)?[^\n]*?query(?:\[[A-Z0-9]+\])?:?\s*(?P<name>[\w.-]+)(?:\s+IN\s+)?(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)?", re.I)
 _DNSMASQ_QUERY = re.compile(r"query\[(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)\]\s+(?P<name>[\w.-]+)\s+from\s+(?P<ip>(?:\d{1,3}\.){3}\d{1,3})", re.I)
 _UNBOUND_QUERY = re.compile(r"\b(?P<ip>(?:\d{1,3}\.){3}\d{1,3})\s+(?P<name>[\w.-]+)\.?\s+(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)\s+IN\b", re.I)
+# CoreDNS log plugin: "127.0.0.1:54259 - 32414 \"A IN example.org. udp 41 false 512\" NOERROR qr,aa,rd 116 0.000144s"
+_CORE_DNS_QUERY = re.compile(r"(?P<ip>[\da-fA-F:.]+):\d+\s+-\s+\d+\s+\"(?P<type>[A-Z]+)(?:\s+(?:IN|CH|HS))?\s+(?P<name>[^\s\"]+)[^\"]*\"\s+(?P<rcode>[A-Z][A-Z0-9]*)", re.I)
 
 
 def _decode_firewall(raw: str) -> SecurityEvent | None:
@@ -249,6 +258,11 @@ def decode_event(payload: str | bytes | dict[str, Any]) -> SecurityEvent:
         group = dns_match.groupdict()
         response = next((code for code in ("NXDOMAIN", "NOERROR", "REFUSED") if re.search(rf"\b{code}\b", raw, re.I)), None)
         return SecurityEvent(source={"ip": group.get("ip")}, dns={"query_name": group.get("name"), "query_type": group.get("type"), "response_code": response}, network={"protocol": "udp"}, **{"event.category": "dns", "event.outcome": "failure" if response in {"NXDOMAIN", "REFUSED"} else "unknown", "event.action": "dns_query"}, raw_log=raw)
+    core_dns = _CORE_DNS_QUERY.search(raw)
+    if core_dns:
+        group = core_dns.groupdict()
+        response = group["rcode"].upper()
+        return SecurityEvent(source={"ip": group["ip"]}, dns={"query_name": group["name"], "query_type": group["type"].upper(), "response_code": response}, network={"protocol": "udp"}, **{"event.category": "dns", "event.outcome": "failure" if response in {"NXDOMAIN", "REFUSED", "SERVFAIL"} else "unknown", "event.action": "dns_query"}, raw_log=raw)
     access = _ACCESS.search(raw)
     if access:
         g = access.groupdict()
@@ -281,12 +295,12 @@ def decode_event(payload: str | bytes | dict[str, Any]) -> SecurityEvent:
             return _from_mapping(values, raw)
         except (ParseError, ValueError):
             pass
-    for regex in (_SSH_FAIL, _SSH_INVALID, _PAM_FAIL):
+    for regex, outcome, action in _SSH_PATTERNS:
         match = regex.search(raw)
         if match:
             g = match.groupdict()
             host = _SYSLOG_HOST.search(raw)
-            return SecurityEvent(host={"name": host.group("host") if host else None, "os": "linux"}, source={"ip": g.get("ip")}, user={"name": g.get("user")}, **{"event.category": "authentication", "event.outcome": "failure", "event.action": "ssh_login_failure"}, raw_log=raw)
+            return SecurityEvent(host={"name": host.group("host") if host else None, "os": "linux"}, source={"ip": g.get("ip")}, user={"name": g.get("user")}, **{"event.category": "authentication", "event.outcome": outcome, "event.action": action}, raw_log=raw)
     match = _GENERIC.search(raw)
     if match:
         g = match.groupdict()

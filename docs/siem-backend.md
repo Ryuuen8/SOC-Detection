@@ -68,15 +68,15 @@ curl -X POST http://localhost:8000/api/v1/ingest \
   }'
 ```
 
-The endpoint also accepts a raw log line encoded as a JSON string, for example `"Failed password for admin from 198.51.100.24 port 5222 ssh2"`. Requests are limited by `MAX_PAYLOAD_BYTES` (default 1 MiB) and `RATE_LIMIT_PER_MINUTE` (default 120 per API key/client IP in a sliding 60-second window). Exceeding the request limit returns `413`; exceeding the rate limit returns `429` with `Retry-After`. For Syslog, send the plain log line directly to UDP or TCP port 514. TCP input is framed one record per line.
+The endpoint also accepts a raw log line encoded as a JSON string, for example `"Failed password for admin from 198.51.100.24 port 5222 ssh2"`. Requests are limited by `MAX_PAYLOAD_BYTES` (default 1 MiB) and `INGEST_RATE_LIMIT_PER_MIN` (default 120 per API key/client IP in a sliding 60-second window; `RATE_LIMIT_PER_MINUTE` remains a legacy alias). Exceeding the request limit returns `413`; exceeding the rate limit returns `429` with `Retry-After`. For Syslog, send the plain log line directly to UDP or TCP port 514. TCP input is framed one record per line. All HTTP responses are also published as `http_access` web events with the full path/query string, status code, and user agent.
 
 ### Retrieve alerts
 
-`GET /api/v1/alerts?limit=100` returns the latest alerts. `limit` ranges from 1 to 1000. Each alert includes `rule_id`, `severity` (1–15), MITRE tactic and technique, `matched_events`, source/host/user context, and an optional response action.
+`GET /api/v1/alerts?limit=100` returns the latest alerts and requires an API key. `limit` ranges from 1 to 1000. Each alert includes `rule_id`, `severity` (1–15), MITRE tactic and technique, `matched_events`, source/host/user context, and an optional response action.
 
-`GET /api/v1/rules` returns the active YAML rule definitions for the detections page.
+`GET /api/v1/rules` returns the active YAML rule definitions for the detections page and requires an API key.
 
-`GET /api/v1/events` searches persisted normalized events. Supported query parameters include `start`, `end`, `source_ip`, `host_name`, `user_name`, `category`, `destination_port`, `http_path`, `event_outcome`, `q`, `limit`, and `offset`. This route requires an API key. `GET /api/v1/alerts/{alert_id}/events` returns normalized records linked to an alert and also requires a key. `GET /api/v1/alerts` also accepts `mitre_tactic` and `rule_id` filters.
+`GET /api/v1/events` searches persisted normalized events. Supported query parameters include `start`, `end`, `source_ip`, `host_name`, `user_name`, `category`, `destination_port`, `http_path`, `event_outcome`, `q`, `limit`, and `offset`. This route requires an API key, as do `GET /api/v1/alerts`, `GET /api/v1/rules`, and `GET /api/v1/alerts/{alert_id}/events`. `GET /api/v1/alerts` also accepts `mitre_tactic` and `rule_id` filters.
 
 `POST /api/v1/admin/rules/reload` validates and applies all rule files without restarting. It requires an admin key and returns `loaded`, `updated`, `removed`, and `rejected` arrays. Invalid YAML or a schema error appears in `rejected`; the active rules stay unchanged.
 
@@ -193,7 +193,7 @@ The channel is an integration hook. A separate, privileged response worker shoul
 
 ## Operational boundaries
 
-- API keys are only shown once at creation; only SHA-256 hashes and agent metadata are stored. If `BOOTSTRAP_API_KEY` is configured it grants admin rights and should be a long random secret. Without it, create an admin token using the CLI below.
+- API keys are only shown once at creation; only SHA-256 hashes and agent metadata are stored. If `BOOTSTRAP_API_KEY` is configured it grants admin rights and should be a long random secret. Without it, create an admin token using the CLI below. API keys are the only HTTP auth mechanism for now; see [Authentication decision](authentication-decision.md) for the deferred SSO/OIDC plan.
 - Create a key with `docker compose exec app python -m app.cli create-key --agent-id edge-01 --source-name "Edge sensor"`; add `--admin` for rule reload privileges.
 - Raw telemetry and alert outbox records remain pending in durable Redis Streams until persistence and correlation work is complete. Processed stream entries are acknowledged and removed; normalized event payloads are retained in SQL for `EVENT_RETENTION_DAYS` (default 30). Malformed stream messages are copied to `stream:dlq` for inspection.
 - Redis uses AOF with `appendfsync everysec`; a hard host failure can still lose the most recent fsync interval. Persist both named volumes when backing up the local stack.

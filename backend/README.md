@@ -35,7 +35,7 @@ python -m app.db.migrate
 uvicorn app.api.main:app --reload
 ```
 
-Without `DATABASE_URL`, alert and event storage defaults to SQLite at `./siem.db`. Configure `SYSLOG_HOST` and `SYSLOG_PORT` for local Syslog binding. `MAX_PAYLOAD_BYTES`, `RATE_LIMIT_PER_MINUTE`, `STREAM_WORKERS`, `EVENT_RETENTION_DAYS`, and `RETENTION_SWEEP_SECONDS` tune ingestion and retention behavior.
+Without `DATABASE_URL`, alert and event storage defaults to SQLite at `./siem.db`. Configure `SYSLOG_HOST` and `SYSLOG_PORT` for local Syslog binding. `MAX_PAYLOAD_BYTES`, `INGEST_RATE_LIMIT_PER_MIN` (legacy alias: `RATE_LIMIT_PER_MINUTE`), `STREAM_WORKERS`, `EVENT_RETENTION_DAYS`, and `RETENTION_SWEEP_SECONDS` tune ingestion and retention behavior.
 
 ## Pipeline and rules
 

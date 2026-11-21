@@ -85,6 +85,33 @@ async def test_password_spray_and_success_escalation(redis_store):
     assert critical.severity == 15
 
 
+def test_accepted_password_syslog_decodes_success():
+    decoded = decode_event("Nov 19 12:00:05 edge01 sshd[42]: Accepted password for root from 198.51.100.77 port 4444 ssh2")
+    assert decoded.host.name == "edge01"
+    assert decoded.source.ip == "198.51.100.77"
+    assert decoded.user.name == "root"
+    assert decoded.event_category == "authentication"
+    assert decoded.event_outcome == "success"
+    assert decoded.event_action == "ssh_login_success"
+
+
+@pytest.mark.asyncio
+async def test_success_correlation_only_primed_by_brute_force_rules(redis_store):
+    engine = Correlator(redis_store)
+    for path in ("/.env", "/.git/config", "/backup.zip"):
+        await engine.evaluate(decode_event({"source": {"ip": "198.51.100.90"}, "user": {"name": "root"}, "http": {"path": path, "status_code": 404}, "event": {"category": "web"}}))
+
+    success = decode_event("Nov 19 12:00:05 edge01 sshd[42]: Accepted password for root from 198.51.100.90 port 4444 ssh2")
+    assert success.event_outcome == "success"
+    assert not any(alert.rule_id == "1004" for alert in await engine.evaluate(success))
+
+    for index in range(5):
+        await engine.evaluate(decode_event(f"Nov 19 12:00:0{index} edge01 sshd[42]: Failed password for root from 198.51.100.91 port 4444 ssh2"))
+    success = decode_event("Nov 19 12:00:05 edge01 sshd[42]: Accepted password for root from 198.51.100.91 port 4444 ssh2")
+    alerts = await engine.evaluate(success)
+    assert any(alert.rule_id == "1004" and alert.severity == 15 for alert in alerts)
+
+
 @pytest.mark.asyncio
 async def test_netexec_distributed_failures_and_cidr_allowlist(redis_store):
     engine = Correlator(redis_store, allowlist=["192.0.2.0/24"])
@@ -209,6 +236,68 @@ async def test_rule_watcher_hot_reloads_and_keeps_last_good_rules_on_invalid_yam
 
 
 @pytest.mark.asyncio
+async def test_alerts_and_rules_require_api_key(redis_store, tmp_path):
+    token = await create_api_key_record("read-test", "read test agent")
+    rules_file = tmp_path / "read.yml"
+    rules_file.write_text(_rule_yaml(1), encoding="utf-8")
+    registry = RuleRegistry(tmp_path)
+    await registry.load_initial()
+    prior_state = {name: getattr(service_app.state, name, None) for name in ("redis", "rule_registry")}
+    service_app.state.redis = redis_store
+    service_app.state.rule_registry = registry
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service_app), base_url="http://test") as client:
+            assert (await client.get("/api/v1/alerts")).status_code == 401
+            assert (await client.get("/api/v1/rules")).status_code == 401
+            headers = {"X-API-Key": token}
+            assert (await client.get("/api/v1/alerts", headers=headers)).status_code == 200
+            rules_response = await client.get("/api/v1/rules", headers=headers)
+            assert rules_response.status_code == 200
+            assert rules_response.json()[0]["rule_id"] == "reload-test"
+    finally:
+        for name, value in prior_state.items():
+            if value is None:
+                service_app.state._state.pop(name, None)
+            else:
+                setattr(service_app.state, name, value)
+        async with SessionLocal() as session:
+            await session.execute(delete(ApiKeyRow).where(ApiKeyRow.key_hash == hash_api_key(token)))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_http_access_telemetry_records_query_string_and_statuses(redis_store):
+    prior_redis = getattr(service_app.state, "redis", None)
+    service_app.state.redis = redis_store
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service_app), base_url="http://test") as client:
+            assert (await client.get("/api/v1/missing?probe=1")).status_code == 404
+            assert (await client.get("/api/v1/health?probe=2")).status_code == 200
+        access_events = []
+        for item in (await redis_store.xrange(stream_worker.RAW_EVENT_STREAM)):
+            envelope = json.loads(item[1]["payload"])
+            if envelope.get("transport") == "http_access":
+                access_events.append(json.loads(envelope["raw"]))
+        assert any(item["http"]["path"] == "/api/v1/missing?probe=1" and item["http"]["status_code"] == 404 and item["http"].get("user_agent") for item in access_events)
+        assert any(item["http"]["path"] == "/api/v1/health?probe=2" and item["http"]["status_code"] == 200 for item in access_events)
+    finally:
+        if prior_redis is None:
+            service_app.state._state.pop("redis", None)
+        else:
+            service_app.state.redis = prior_redis
+
+
+def test_rate_limit_env_name_precedence_and_legacy_alias(monkeypatch):
+    monkeypatch.setenv("INGEST_RATE_LIMIT_PER_MIN", "7")
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "9")
+    assert security._rate_limit_per_minute() == 7
+    monkeypatch.delenv("INGEST_RATE_LIMIT_PER_MIN")
+    assert security._rate_limit_per_minute() == 9
+    monkeypatch.delenv("RATE_LIMIT_PER_MINUTE")
+    assert security._rate_limit_per_minute() == 120
+
+
+@pytest.mark.asyncio
 async def test_ingestion_auth_rate_limit_and_admin_reload_endpoint(redis_store, monkeypatch, tmp_path):
     token = await create_api_key_record("rate-test", "rate test agent", is_admin=False)
     admin_token = await create_api_key_record("admin-test", "admin test agent", is_admin=True)
@@ -230,8 +319,14 @@ async def test_ingestion_auth_rate_limit_and_admin_reload_endpoint(redis_store, 
             accepted = await client.post("/api/v1/ingest", headers=headers, json=auth_event("203.0.113.41", "rate-user"))
             assert accepted.status_code == 202
             assert accepted.json()["stream_id"]
-            # The rejected admin reload above is also a web 403 and should enter the raw stream.
-            assert await redis_store.xlen(stream_worker.RAW_EVENT_STREAM) == 2
+            # The 401, 403, accepted ingest, and its access-telemetry event all enter the raw stream.
+            entries = await redis_store.xrange(stream_worker.RAW_EVENT_STREAM)
+            assert len(entries) == 4
+            payloads = [json.loads(item[1]["payload"]) for item in entries]
+            access_events = [json.loads(item["raw"]) for item in payloads if item.get("transport") == "http_access"]
+            assert any(item["http"]["path"] == "/api/v1/ingest" and item["http"]["status_code"] == 401 for item in access_events)
+            assert any(item["http"]["path"] == "/api/v1/admin/rules/reload" and item["http"]["status_code"] == 403 for item in access_events)
+            assert any(item["http"]["path"] == "/api/v1/ingest" and item["http"]["status_code"] == 202 for item in access_events)
             limited = await client.post("/api/v1/ingest", headers=headers, json=auth_event("203.0.113.41", "rate-user"))
             assert limited.status_code == 429
             assert "Retry-After" in limited.headers

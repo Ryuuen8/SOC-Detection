@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { getAlerts } from '../../shared/api/client.js'
+import { useApiKey } from '../../shared/api/ApiKeyContext.jsx'
 
 function tone(severity) {
   if (severity >= 13) return 'critical'
@@ -9,6 +10,7 @@ function tone(severity) {
 }
 
 export default function Alerts() {
+  const { apiKey } = useApiKey()
   const [alerts, setAlerts] = useState([])
   const [state, setState] = useState('loading')
   const [error, setError] = useState('')
@@ -17,10 +19,16 @@ export default function Alerts() {
   const [ruleId, setRuleId] = useState('all')
   const [search, setSearch] = useState('')
   const load = useCallback(() => {
+    if (!apiKey) {
+      setAlerts([])
+      setError('Save an analyst API key in the top bar to load alerts')
+      setState('error')
+      return
+    }
     setState('loading')
     getAlerts(250).then((data) => { setAlerts(data); setError(''); setState('ready') })
       .catch((reason) => { setError(reason.message); setState('error') })
-  }, [])
+  }, [apiKey])
   useEffect(() => { load() }, [load])
   const tactics = [...new Set(alerts.map((alert) => alert.mitre_tactic).filter(Boolean))].sort()
   const ruleIds = [...new Set(alerts.map((alert) => alert.rule_id).filter(Boolean))].sort()

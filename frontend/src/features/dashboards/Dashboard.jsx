@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import StatusBadge from '../../shared/components/StatusBadge.jsx'
 import { getAlerts, getHealth, getRules } from '../../shared/api/client.js'
+import { useApiKey } from '../../shared/api/ApiKeyContext.jsx'
 
 function severityName(value) {
   if (value >= 13) return 'critical'
@@ -21,6 +22,7 @@ function relativeTime(value) {
 }
 
 export default function Dashboard() {
+  const { apiKey } = useApiKey()
   const [apiState, setApiState] = useState('connecting')
   const [alerts, setAlerts] = useState([])
   const [rules, setRules] = useState([])
@@ -28,20 +30,25 @@ export default function Dashboard() {
 
   useEffect(() => {
     let active = true
-    Promise.all([getHealth(), getAlerts(5), getRules()])
-      .then(([health, alertData, ruleData]) => {
+    getHealth()
+      .then((health) => { if (active) setApiState(health.status === 'ok' ? 'connected' : 'offline') })
+      .catch(() => { if (active) setApiState('offline') })
+    if (!apiKey) {
+      setAlerts([])
+      setRules([])
+      setLoadError('Save an analyst API key in the top bar to load live alerts and rules.')
+      return () => { active = false }
+    }
+    setLoadError('')
+    Promise.all([getAlerts(5), getRules()])
+      .then(([alertData, ruleData]) => {
         if (!active) return
-        setApiState(health.status === 'ok' ? 'connected' : 'offline')
         setAlerts(alertData)
         setRules(ruleData)
       })
-      .catch((error) => {
-        if (!active) return
-        setApiState('offline')
-        setLoadError(error.message)
-      })
+      .catch((error) => { if (active) setLoadError(error.message) })
     return () => { active = false }
-  }, [])
+  }, [apiKey])
 
   const openAlerts = () => { window.location.hash = 'alerts' }
   const openDetections = () => { window.location.hash = 'detections' }

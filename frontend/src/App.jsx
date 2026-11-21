@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useApiKey } from './shared/api/ApiKeyContext.jsx'
 import Dashboard from './features/dashboards/Dashboard.jsx'
 import Alerts from './features/alerts/Alerts.jsx'
 import Detections from './features/detections/Detections.jsx'
@@ -25,16 +26,32 @@ export default function App() {
   const [view, setView] = useState(currentPage)
   const [alertCount, setAlertCount] = useState(0)
   const [ruleCount, setRuleCount] = useState(0)
+  const { apiKey, setApiKey } = useApiKey()
+  const [keyDraft, setKeyDraft] = useState(apiKey)
   useEffect(() => {
     const sync = () => setView(currentPage())
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
+  useEffect(() => { setKeyDraft(apiKey) }, [apiKey])
   useEffect(() => {
+    if (!apiKey) {
+      setAlertCount(null)
+      setRuleCount(null)
+      return
+    }
     getAlerts(250).then((data) => setAlertCount(data.length)).catch(() => setAlertCount(null))
     getRules().then((data) => setRuleCount(data.length)).catch(() => setRuleCount(null))
-  }, [])
+  }, [apiKey])
 
+  const submitKey = (event) => {
+    event.preventDefault()
+    setApiKey(keyDraft)
+  }
+  const clearKey = () => {
+    setApiKey('')
+    setKeyDraft('')
+  }
   const Page = pages[view].component
   return (
     <div className="app-shell">
@@ -49,7 +66,16 @@ export default function App() {
         <div className="sidebar-bottom"><span className="sidebar-pulse" /> LOCAL WORKSPACE <span className="sidebar-version">v0.2</span></div>
       </aside>
       <div className="main-column">
-        <header className="topbar"><span>My Detection Tool</span><span className="topbar-right">DEVELOPMENT ENVIRONMENT <span className="topbar-indicator" /></span></header>
+        <header className="topbar">
+          <span>My Detection Tool</span>
+          <form className="topbar-key" onSubmit={submitKey}>
+            <span className={`api-key-state${apiKey ? ' api-key-state--set' : ''}`}><span className="badge-dot" />API KEY {apiKey ? 'SET' : 'REQUIRED'}</span>
+            <input aria-label="Analyst API key" autoComplete="off" onChange={(event) => setKeyDraft(event.target.value)} placeholder="Paste analyst API key" type="password" value={keyDraft} />
+            <button className="topbar-key-button" type="submit">Save</button>
+            {apiKey && <button className="topbar-key-button" onClick={clearKey} type="button">Clear</button>}
+          </form>
+          <span className="topbar-right">DEVELOPMENT ENVIRONMENT <span className="topbar-indicator" /></span>
+        </header>
         <Page />
       </div>
     </div>

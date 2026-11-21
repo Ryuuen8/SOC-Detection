@@ -1,10 +1,20 @@
 import { useEffect, useState } from 'react'
 import { getAlerts } from '../../shared/api/client.js'
+import { useApiKey } from '../../shared/api/ApiKeyContext.jsx'
 
 export default function Investigations() {
+  const { apiKey } = useApiKey()
   const [alerts, setAlerts] = useState([])
   const [error, setError] = useState('')
-  useEffect(() => { getAlerts(10).then(setAlerts).catch((reason) => setError(reason.message)) }, [])
+  useEffect(() => {
+    if (!apiKey) {
+      setAlerts([])
+      setError('Save an analyst API key in the top bar to load triage candidates')
+      return
+    }
+    setError('')
+    getAlerts(10).then(setAlerts).catch((reason) => setError(reason.message))
+  }, [apiKey])
   return <main className="workspace-page">
     <div className="eyebrow"><span className="eyebrow-dot" /> CASE WORK</div>
     <div className="page-heading"><div><h1>Investigations</h1><p>Start from an alert that needs follow-up.</p></div></div>

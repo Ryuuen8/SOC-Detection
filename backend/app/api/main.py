@@ -141,28 +141,28 @@ app.add_middleware(PayloadSizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)
 
 
 @app.middleware("http")
-async def publish_web_error_events(request: Request, call_next: Callable):
+async def publish_web_access_events(request: Request, call_next: Callable):
     response = await call_next(request)
-    if response.status_code in {403, 404}:
-        client = getattr(request.app.state, "redis", None)
-        if client is not None:
-            event = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "host": {"name": socket.gethostname()},
-                "source": {"ip": request.client.host if request.client else None},
-                "http": {"method": request.method, "path": request.url.path, "status_code": response.status_code},
-                "event": {"category": "web", "outcome": "failure", "action": "http_error_response"},
-            }
-            envelope = {
-                "transport": "http_access",
-                "peer_ip": request.client.host if request.client else None,
-                "received_at": datetime.now(timezone.utc).isoformat(),
-                "raw": json.dumps(event, separators=(",", ":")),
-            }
-            try:
-                await client.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))})
-            except Exception:
-                logger.exception("Could not publish HTTP error response to the SIEM stream")
+    client = getattr(request.app.state, "redis", None)
+    if client is not None:
+        path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        event = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "host": {"name": socket.gethostname()},
+            "source": {"ip": request.client.host if request.client else None},
+            "http": {"method": request.method, "path": path, "status_code": response.status_code, "user_agent": request.headers.get("user-agent")},
+            "event": {"category": "web", "outcome": "failure" if response.status_code >= 400 else "success", "action": "http_access_response"},
+        }
+        envelope = {
+            "transport": "http_access",
+            "peer_ip": request.client.host if request.client else None,
+            "received_at": datetime.now(timezone.utc).isoformat(),
+            "raw": json.dumps(event, separators=(",", ":")),
+        }
+        try:
+            await client.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))})
+        except Exception:
+            logger.exception("Could not publish HTTP access telemetry to the SIEM stream")
     return response
 
 
@@ -191,7 +191,7 @@ def _apply_rules(app: FastAPI, correlator: Correlator, rules: list[dict[str, Any
 
 
 @app.get("/api/v1/alerts", response_model=list[Alert])
-async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None, tactic: str | None = None, technique: str | None = None) -> list[Alert]:
+async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None, tactic: str | None = None, technique: str | None = None, _: ApiKeyPrincipal = Depends(authenticate)) -> list[Alert]:
     return await list_alerts(limit, tactic or mitre_tactic, rule_id, technique)
 
 
@@ -206,7 +206,7 @@ async def search_normalized_events(start: datetime | None = None, end: datetime 
 
 
 @app.get("/api/v1/rules")
-async def rules() -> list[dict[str, Any]]:
+async def rules(_: ApiKeyPrincipal = Depends(authenticate)) -> list[dict[str, Any]]:
     return app.state.rule_registry.public_rules()
 
 
