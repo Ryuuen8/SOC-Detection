@@ -47,7 +47,7 @@ def test_rules_have_sigma_metadata_and_unique_uuid4_ids():
     for rule in rules:
         assert UUID(rule.id).version == 4
         assert rule.title and rule.status and rule.description
-        assert rule.mitre_tactic_id in {"TA0043", "TA0006", "TA0007"}
+        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0006", "TA0007"}
         assert rule.references and rule.logsource and rule.detection
         assert rule.falsepositives and rule.level
         assert any(tag.startswith("attack.") for tag in rule.tags)

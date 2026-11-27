@@ -173,16 +173,23 @@ async def root() -> dict[str, str]:
 
 @app.post("/api/v1/ingest", status_code=202)
 @app.post("/api/v1/events", status_code=202, include_in_schema=False)
-async def ingest(request: Request, principal: ApiKeyPrincipal = Depends(enforce_ingest_rate_limit)) -> dict[str, str]:
+async def ingest(request: Request, principal: ApiKeyPrincipal = Depends(enforce_ingest_rate_limit)) -> dict[str, Any]:
     try:
         raw = (await request.body()).decode("utf-8")
-        json.loads(raw)
+        payload = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=400, detail="Request body must be valid UTF-8 JSON") from exc
+    batch = isinstance(payload, list)
+    events = payload if batch else [payload]
+    if not events or any(not isinstance(event, dict) for event in events):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object or a non-empty array of JSON objects")
     remote_ip = request.client.host if request.client else None
-    envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": datetime.now(timezone.utc).isoformat(), "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": raw}
-    stream_id = await request.app.state.redis.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))})
-    return {"status": "accepted", "stream_id": stream_id}
+    received_at = datetime.now(timezone.utc).isoformat()
+    stream_ids = []
+    for event in events:
+        envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": received_at, "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": json.dumps(event, separators=(",", ":"))}
+        stream_ids.append(await request.app.state.redis.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))}))
+    return {"status": "accepted", "stream_id": stream_ids[0]} if not batch else {"status": "accepted", "count": len(stream_ids), "stream_ids": stream_ids}
 
 
 def _apply_rules(app: FastAPI, correlator: Correlator, rules: list[dict[str, Any]]) -> None:

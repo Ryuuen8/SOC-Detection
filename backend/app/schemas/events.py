@@ -41,6 +41,13 @@ class Http(BaseModel):
     path: str | None = None
     status_code: int | None = None
     user_agent: str | None = None
+    request_body: str | None = None
+
+
+class File(BaseModel):
+    path: str | None = None
+    name: str | None = None
+    extension: str | None = None
 
 
 class Process(BaseModel):
@@ -55,8 +62,10 @@ class Process(BaseModel):
 
 
 class Winlog(BaseModel):
+    channel: str | None = None
     ticket_encryption_type: str | None = None
     service_name: str | None = None
+    share_name: str | None = None
 
 
 class User(BaseModel):
@@ -73,6 +82,7 @@ class SecurityEvent(BaseModel):
     network: Network = Field(default_factory=Network)
     dns: DNS = Field(default_factory=DNS)
     http: Http = Field(default_factory=Http)
+    file: File = Field(default_factory=File)
     process: Process = Field(default_factory=Process)
     winlog: Winlog = Field(default_factory=Winlog)
     user: User = Field(default_factory=User)

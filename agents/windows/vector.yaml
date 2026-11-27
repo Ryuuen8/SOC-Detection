@@ -1,0 +1,110 @@
+# Vector Windows endpoint pipeline. Set data_dir to a writable, persistent path.
+data_dir: 'C:\ProgramData\Vector\data'
+
+sources:
+  security:
+    type: windows_event_log
+    channels: [Security]
+    checkpoint_interval_secs: 1
+    data_dir: 'C:\ProgramData\Vector\data'
+    read_existing_events: true
+  sysmon:
+    type: windows_event_log
+    channels: [Microsoft-Windows-Sysmon/Operational]
+    checkpoint_interval_secs: 1
+    data_dir: 'C:\ProgramData\Vector\data'
+    read_existing_events: true
+  powershell:
+    type: windows_event_log
+    channels: [Windows PowerShell]
+    checkpoint_interval_secs: 1
+    data_dir: 'C:\ProgramData\Vector\data'
+    read_existing_events: true
+  powershell_operational:
+    type: windows_event_log
+    channels: [Microsoft-Windows-PowerShell/Operational]
+    checkpoint_interval_secs: 1
+    data_dir: 'C:\ProgramData\Vector\data'
+    read_existing_events: true
+
+transforms:
+  normalize_windows:
+    type: remap
+    inputs: [security, sysmon, powershell, powershell_operational]
+    source: |
+      original = .
+      data = object(.event_data) ?? {}
+      code_value = .event_id ?? .event.code ?? .EventID ?? 0
+      code = to_string(code_value) ?? "0"
+      channel = to_string(.channel) ?? ""
+      user_name = data.TargetUserName ?? data.SubjectUserName ?? data.User ?? .user.name
+      source_ip = null
+      for_each([data.IpAddress ?? null, data.SourceAddress ?? null, data.ClientAddress ?? null, .source.ip ?? null]) -> |_index, candidate| {
+        if is_string(candidate) {
+          candidate = replace(candidate, r'^::ffff:', "") ?? candidate
+          if candidate != "" && candidate != "-" && candidate != "127.0.0.1" && candidate != "::1" {
+            source_ip = candidate
+            break
+          }
+        }
+      }
+      category = "authentication"
+      if code == "1" || code == "10" || code == "4688" { category = "process" }
+      if code == "11" || code == "5140" { category = "file" }
+      if code == "4104" { category = "script" }
+      outcome = "success"
+      if code == "4625" { outcome = "failure" }
+      file_name = null
+      if is_string(data.TargetFilename) {
+        normalized_path = replace(data.TargetFilename, r'\\', "/") ?? data.TargetFilename
+        path_parts = split(normalized_path, "/")
+        file_name = path_parts[-1]
+      }
+      . = {
+        "timestamp": .timestamp ?? now(),
+        "host": {"name": .computer ?? .host.name ?? .hostname, "os": "windows"},
+        "event": {"code": code, "category": category, "outcome": outcome},
+        "user": {"name": user_name},
+        "source": {"ip": source_ip},
+        "process": {
+          "name": data.Image,
+          "parent_name": data.ParentImage,
+          "command_line": data.CommandLine ?? data.ScriptBlockText,
+          "target_image": data.TargetImage,
+          "granted_access": data.GrantedAccess
+        },
+        "file": {
+          "path": data.TargetFilename,
+          "name": file_name
+        },
+        "winlog": {
+          "channel": channel,
+          "ticket_encryption_type": data.TicketEncryptionType,
+          "service_name": data.ServiceName,
+          "share_name": data.ShareName
+        },
+        "raw_log": encode_json(original) ?? "{}"
+      }
+      if code == "5140" { .event.category = "network" }
+      if code == "4104" { .process.command_line = data.ScriptBlockText }
+      if code == "10" { .process.name = data.SourceImage }
+      if !exists(.event.code) || .event.code == "0" { abort }
+
+sinks:
+  siem:
+    type: http
+    inputs: [normalize_windows]
+    uri: 'http://${SIEM_HOST}:${SIEM_PORT}/api/v1/ingest'
+    method: post
+    encoding:
+      codec: json
+    batch:
+      max_events: 50
+      timeout_secs: 1
+    request:
+      headers:
+        X-API-Key: '${SIEM_API_KEY}'
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block

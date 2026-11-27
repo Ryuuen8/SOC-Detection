@@ -188,6 +188,22 @@ class Correlator:
             return []
         alerts: list[Alert] = []
         now = event.timestamp.timestamp()
+        # Keep failed authentication attempts per source for Rule 4005's success-after-failures branch.
+        if event.event_category == "authentication" and event.source.ip:
+            auth_key = f"siem:initial_access:auth_failures:{event.source.ip}"
+            if event.event_outcome == "failure":
+                await self.redis.zadd(auth_key, {event.event_id: now})
+                await self.redis.zremrangebyscore(auth_key, "-inf", now - 300)
+                await self.redis.expire(auth_key, 305)
+            elif event.event_outcome == "success":
+                await self.redis.zremrangebyscore(auth_key, "-inf", now - 300)
+                failures = await self.redis.zrangebyscore(auth_key, now - 300, "+inf")
+                rule_4005 = next((r for r in rules if str(r.get("rule_id")) == "4005"), None)
+                if len(failures) >= 3 and rule_4005 and event.user.name != "root":
+                    ids = [v.decode() if isinstance(v, bytes) else str(v) for v in failures][-100:] + [event.event_id]
+                    alert = self._alert(rule_4005, event, ids)
+                    if await self._emit_alert(alert, f"siem:cooldown:4005:failures:{event.source.ip}", 300, ids, []):
+                        alerts.append(alert)
         # A successful login is elevated when the same source or account breached a rule recently.
         success_rules = [r for r in rules if r.get("correlation_window") and self._rule_matches(event, r)]
         if success_rules:
@@ -310,7 +326,7 @@ class Correlator:
 
     @staticmethod
     def _tactic_tag(tactic: str) -> str:
-        known = {"reconnaissance": "reconnaissance", "credential access": "credential_access", "credential-access": "credential_access", "discovery": "discovery"}
+        known = {"reconnaissance": "reconnaissance", "credential access": "credential_access", "credential-access": "credential_access", "discovery": "discovery", "initial access": "initial_access", "initial-access": "initial_access"}
         return known.get(tactic.lower(), tactic.lower().replace("-", "_").replace(" ", "_"))
 
     async def _emit_alert(self, alert: Alert, cooldown_key: str, cooldown: int, matched_ids: list[str], recent_keys: list[str]) -> bool:
@@ -322,4 +338,5 @@ class Correlator:
     @staticmethod
     def _alert(rule: dict[str, Any], event: SecurityEvent, matched: list[str]) -> Alert:
         response = {"action": "block", "ip": event.source.ip, "duration_seconds": 3600} if rule.get("response") == "block_source" and event.source.ip else {"action": "notify"}
-        return Alert(rule_id=str(rule["rule_id"]), rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=int(rule["severity"]), description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response)
+        severity = 15 if str(rule.get("rule_id")) == "4001" and event.http.status_code == 200 else int(rule["severity"])
+        return Alert(rule_id=str(rule["rule_id"]), rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=severity, description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response)
