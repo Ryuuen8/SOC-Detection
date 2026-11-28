@@ -214,6 +214,7 @@ The Compose stack publishes API port 8000 and Syslog UDP/TCP port 514. Restrict 
 - [Agent Manager Plan](agent-manager-plan.md)
 - [IP Tracker / Attack Intelligence Plan](ip-tracker-plan.md)
 - [Backend setup and API guide](siem-backend.md)
+- [Live attack validation on the Kali VM](live-attack-validation.md) — real-tool test run, results, and limitations
 - [Authentication decision: API keys now, SSO/OIDC later](authentication-decision.md)
 - [Repository overview](../README.md)
 - [Backend developer setup](../backend/README.md)

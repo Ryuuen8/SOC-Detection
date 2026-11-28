@@ -1,5 +1,14 @@
 # Change log
 
+## 2026-11-28
+
+### Live attack validation
+
+- Added `docs/live-attack-validation.md`, a detailed record of an end-to-end test run using real Kali tools (Hydra, Gobuster, curl, dig, Nmap, ldapsearch, enum4linux, smbclient) against the isolated SSH lab and the local FastAPI surface.
+- Recorded the observed outcome: 42 new alerts across 24 rule IDs and five tactic groups, 9 critical alerts, alert-to-event linkage confirmation, and `pytest` 42 passed.
+- Documented limitations explicitly: firewall rules 2001/2002 not exercised live without root/UFW logging, Windows-only rules not exercised without an endpoint agent, manually forwarded host/DNS/AD telemetry, HTTP payloads aimed at the SIEM itself, Docker-gateway source-IP fidelity, encoded-path selector behaviour, alert multiplicity, temporary admin key hygiene, and a pre-existing binary-log persistence observation.
+- Linked the new document from `README.md` and `docs/system-overview.md`.
+
 ## 2026-11-27
 
 ### Windows endpoint collection with Vector
