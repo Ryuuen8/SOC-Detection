@@ -1,0 +1,11 @@
+# Exclude high-volume service/health-check executables before collecting commands.
+-a never,exit -F arch=b64 -S execve,execveat -F exe=/usr/bin/vector
+-a never,exit -F arch=b64 -S execve,execveat -F exe=/usr/bin/dockerd
+-a never,exit -F arch=b64 -S execve,execveat -F exe=/usr/bin/containerd
+-a never,exit -F arch=b64 -S execve,execveat -F exe=/usr/bin/runc
+-a never,exit -F arch=b32 -S execve,execveat -F exe=/usr/bin/vector
+-a never,exit -F arch=b32 -S execve,execveat -F exe=/usr/bin/dockerd
+-a never,exit -F arch=b32 -S execve,execveat -F exe=/usr/bin/containerd
+-a never,exit -F arch=b32 -S execve,execveat -F exe=/usr/bin/runc
+-a always,exit -F arch=b64 -S execve,execveat -F key=siem_exec
+-a always,exit -F arch=b32 -S execve,execveat -F key=siem_exec

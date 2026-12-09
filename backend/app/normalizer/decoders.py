@@ -85,23 +85,39 @@ def _decode_audit_process(raw: str) -> SecurityEvent | None:
     if not _AUDITD_EXEC.search(raw):
         return None
     arguments = []
-    for match in re.finditer(r'\b(a\d+|comm|exe|COMMAND)="((?:\\.|[^"])*)"', raw, re.I):
-        arguments.append((match.group(1), match.group(2).replace('\\"', '"')))
-    command_line = " ".join(value for _, value in sorted(arguments, key=lambda item: (0, int(item[0][1:])) if item[0].lower().startswith("a") and item[0][1:].isdigit() else (1, item[0])))
+    for match in re.finditer(r'\b(a\d+|comm|exe|COMMAND)=(?:"((?:\\.|[^"])*)"|(\S+))', raw, re.I):
+        value = (match.group(2) if match.group(2) is not None else match.group(3)).replace('\\"', '"')
+        # auditd writes non-printable argv values as hex. Decode only even-length
+        # hex strings containing at least one letter, avoiding numeric argv values.
+        if match.group(2) is None and len(value) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", value) and re.search(r"[a-fA-F]", value):
+            try:
+                value = bytes.fromhex(value).decode("utf-8", errors="replace")
+            except ValueError:
+                pass
+        arguments.append((match.group(1), value))
+    argv = sorted(
+        ((key, value) for key, value in arguments if key.lower().startswith("a") and key[1:].isdigit()),
+        key=lambda item: int(item[0][1:]),
+    )
+    command_line = " ".join(value for _, value in argv)
     if not command_line:
         match = re.search(r"\bCOMMAND=([^;]+)", raw, re.I)
         command_line = match.group(1).strip() if match else ""
-    process_name = next((value for key, value in arguments if key.lower() in {"comm", "exe", "a0"}), "")
+    process_name = next((value for key, value in arguments if key.lower() == "a0"), "")
+    if not process_name:
+        process_name = next((value for key, value in arguments if key.lower() in {"comm", "exe"}), "")
     if process_name:
         process_name = process_name.rsplit("/", 1)[-1]
     host_match = re.search(r"^(?:<\d+>)?(?:[A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+)?(?P<host>[\w.-]+)\s+", raw)
     user_match = re.search(r'\b(?:acct|user|username)="?(?P<value>[\w.@\\-]+)', raw, re.I)
     if not user_match:
         user_match = re.search(r"\b(?:auid|uid)=(?P<value>\d+)", raw, re.I)
+    exe_match = re.search(r'\bexe="(?P<exe>[^"]+)"', raw, re.I)
+    parent_pid = re.search(r"\bppid=(\d+)", raw, re.I)
     return SecurityEvent(
         host={"name": host_match.group("host") if host_match else None},
         user={"name": user_match.group("value") if user_match else None},
-        process={"name": process_name or (command_line.split()[0].rsplit("/", 1)[-1] if command_line else None), "command_line": command_line or raw},
+        process={"name": process_name or (command_line.split()[0].rsplit("/", 1)[-1] if command_line else None), "executable": exe_match.group("exe") if exe_match else None, "parent_pid": parent_pid.group(1) if parent_pid else None, "parent_name": re.search(r'\bparent_comm="([^"]+)"', raw, re.I).group(1) if re.search(r'\bparent_comm="([^"]+)"', raw, re.I) else None, "command_line": command_line or raw},
         **{"event.category": "process", "event.outcome": "unknown"},
         raw_log=raw,
     )
@@ -147,7 +163,8 @@ def decode_windows_vector_event(data: dict[str, Any], raw: str) -> SecurityEvent
     channel = data.get("channel") or data.get("winlog", {}).get("channel") if isinstance(data.get("winlog"), dict) else data.get("channel")
     # Vector can emit the native fields at top level or under event_data.
     host_obj = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
-    windows_signal = isinstance(event_data, dict) or bool(channel) or str(host_obj.get("os", data.get("host.os", ""))).lower() == "windows"
+    native_code = str(data.get("EventID", data.get("event_id", data.get("event.code", ""))))
+    windows_signal = isinstance(event_data, dict) or bool(channel) or str(host_obj.get("os", data.get("host.os", ""))).lower() == "windows" or native_code == "4104"
     if not windows_signal:
         return None
     values = dict(event_data) if isinstance(event_data, dict) else {}
@@ -180,9 +197,12 @@ def decode_windows_vector_event(data: dict[str, Any], raw: str) -> SecurityEvent
         values["event.category"] = "file"
     elif code == "4104":
         process = values.get("process", {}) if isinstance(values.get("process"), dict) else {}
+        process.setdefault("name", values.get("ProcessName") or "powershell.exe")
+        process.setdefault("executable", values.get("Image") or values.get("ProcessName") or "powershell.exe")
+        process.setdefault("parent_name", values.get("ParentImage"))
         process.setdefault("command_line", values.get("ScriptBlockText"))
         values["process"] = process
-        values["event.category"] = "script"
+        values["event.category"] = "process"
     elif code == "5140":
         values["event.category"] = "network"
         values["event.action"] = "smb_share_access"
@@ -220,7 +240,7 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
         return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress", data.get("SourceAddress")))}, user={"name": data.get("user.name", data.get("SubjectUserName", data.get("AccountName")))}, **{"event.category": "network", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "smb_share_access"}, winlog={"channel": data.get("channel", data.get("winlog.channel")), "share_name": data.get("ShareName", data.get("share_name"))}, labels={"share_name": data.get("ShareName", data.get("share_name"))}, raw_log=data.get("raw_log", raw))
     if code in {"1", "10"} and (data.get("Image") or data.get("TargetImage") or data.get("CommandLine")):
         target = data.get("TargetImage") or data.get("Image")
-        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress"))}, user={"name": data.get("user.name", data.get("User", data.get("SubjectUserName")))}, process={"name": str(target).replace("\\", "/").rsplit("/", 1)[-1], "command_line": data.get("CommandLine"), "target_name": data.get("TargetImage"), "target_image": data.get("TargetImage"), "access_mask": data.get("GrantedAccess"), "granted_access": data.get("GrantedAccess"), "parent_name": data.get("ParentImage"), "object_name": data.get("TargetObject")}, **{"event.category": "process", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "process_access" if code == "10" else "process_creation"}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress"))}, user={"name": data.get("user.name", data.get("User", data.get("SubjectUserName")))}, process={"name": str(target).replace("\\", "/").rsplit("/", 1)[-1], "executable": data.get("Image") or target, "command_line": data.get("CommandLine"), "target_name": data.get("TargetImage"), "target_image": data.get("TargetImage"), "access_mask": data.get("GrantedAccess"), "granted_access": data.get("GrantedAccess"), "parent_name": data.get("ParentImage"), "object_name": data.get("TargetObject")}, **{"event.category": "process", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "process_access" if code == "10" else "process_creation"}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
     event = data.get("event", {}) if isinstance(data.get("event"), dict) else {}
     host = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
     source = data.get("source", {}) if isinstance(data.get("source"), dict) else {}
@@ -287,11 +307,13 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
         file={"path": file_path, "name": data.get("file.name", file_data.get("name", file_name)), "extension": data.get("file.extension", file_data.get("extension", ("." + file_name.rsplit(".", 1)[-1] if file_name and "." in file_name else None)))},
         process={
             "name": process_name,
+            "executable": data.get("process.executable", process.get("executable", data.get("Image", data.get("exe")))),
             "command_line": process_command,
             "target_name": data.get("process.target_name", process.get("target_name", data.get("TargetImage"))),
             "access_mask": data.get("process.access_mask", process.get("access_mask", process.get("granted_access", data.get("GrantedAccess")))),
             "object_name": data.get("process.object_name", process.get("object_name", data.get("TargetObject"))),
             "parent_name": data.get("process.parent_name", process.get("parent_name", data.get("ParentImage"))),
+            "parent_pid": data.get("process.parent_pid", process.get("parent_pid", data.get("ppid"))),
             "target_image": data.get("process.target_image", process.get("target_image", data.get("TargetImage"))),
             "granted_access": data.get("process.granted_access", process.get("granted_access", data.get("GrantedAccess"))),
         },
@@ -321,6 +343,19 @@ def decode_event(payload: str | bytes | dict[str, Any]) -> SecurityEvent:
         windows = decode_windows_vector_event(data, raw)
         if windows is not None:
             return windows
+        # Linux Vector events deliberately carry the original line and a source hint.
+        # Keep parsing on the server so journal, syslog, and file inputs share one decoder.
+        raw_line = data.get("raw_log")
+        source_type = str(data.get("source_type", "")).lower()
+        if isinstance(raw_line, str) and raw_line.strip() and source_type in {"sshd", "ufw", "web", "dns", "auditd", "syslog"}:
+            decoded = decode_event(raw_line)
+            if decoded.event_category != "authentication" or source_type == "sshd":
+                host = data.get("host") if isinstance(data.get("host"), dict) else {}
+                if host.get("name"):
+                    decoded.host.name = host["name"]
+                decoded.host.os = host.get("os", "linux")
+                decoded.raw_log = raw_line
+                return decoded
         return _from_mapping(data, raw)
     firewall = _decode_firewall(raw)
     if firewall:

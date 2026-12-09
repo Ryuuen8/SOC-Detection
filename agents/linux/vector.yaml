@@ -1,0 +1,103 @@
+data_dir: /var/lib/vector
+
+sources:
+  linux_journal:
+    type: journald
+    current_boot_only: false
+  linux_auth_ufw_files:
+    type: file
+    include: [/var/log/auth.log, /var/log/ufw.log]
+    ignore_not_found: true
+    read_from: end
+  linux_web_access:
+    type: file
+    include: [/var/log/nginx/access.log, /var/log/apache2/access.log]
+    ignore_not_found: true
+    read_from: end
+  linux_dns_logs:
+    type: file
+    include: [/var/log/dnsmasq.log, /var/log/named/query.log]
+    ignore_not_found: true
+    read_from: end
+  linux_auditd:
+    type: file
+    include: [/var/log/audit/audit.log]
+    ignore_not_found: true
+    read_from: end
+
+transforms:
+  journal_route:
+    type: remap
+    inputs: [linux_journal]
+    source: |
+      line = string!(.message)
+      if !contains(line, "sshd") && !contains(line, "UFW BLOCK") { abort }
+      if contains(line, "vector") && contains(line, "POST") { abort }
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = if contains(line, "sshd") { "sshd" } else if contains(line, "UFW BLOCK") { "ufw" } else { "syslog" }
+      .host = {"name": get_hostname() ?? "kali-linux", "os": "linux"}
+  auth_file_route:
+    type: remap
+    inputs: [linux_auth_ufw_files]
+    source: |
+      line = string!(.message)
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = if contains(line, "UFW BLOCK") { "ufw" } else { "sshd" }
+      .host = {"name": get_hostname() ?? "kali-linux", "os": "linux"}
+  web_route:
+    type: remap
+    inputs: [linux_web_access]
+    source: |
+      line = string!(.message)
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = "web"
+      .host = {"name": get_hostname() ?? "kali-linux", "os": "linux"}
+  dns_route:
+    type: remap
+    inputs: [linux_dns_logs]
+    source: |
+      line = string!(.message)
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = "dns"
+      .host = {"name": get_hostname() ?? "kali-linux", "os": "linux"}
+  audit_route:
+    type: remap
+    inputs: [linux_auditd]
+    source: |
+      line = string!(.message)
+      if !contains(line, "type=EXECVE") && !contains(line, "type=SYSCALL") { abort }
+      .raw_log = line
+      .source_type = "auditd"
+      .host = {"name": get_hostname() ?? "kali-linux", "os": "linux"}
+      if contains(line, "type=EXECVE") {
+        args = parse_regex_all(line, r'\b(a[0-9]+)="((?:\\.|[^\"])*)"') ?? []
+        ordered = []
+        for_each(args) -> |_index, arg| { ordered = push(ordered, arg.captures[1]) }
+        .process.command_line = join!(ordered, " ")
+        .process.name = get!(args[0].captures, "1") ?? null
+        .event.category = "process"
+        .event.outcome = "success"
+      }
+
+sinks:
+  siem_http:
+    type: http
+    inputs: [journal_route, auth_file_route, web_route, dns_route, audit_route]
+    uri: http://${SIEM_HOST}:${SIEM_PORT}/api/v1/ingest
+    method: post
+    encoding:
+      codec: json
+    batch:
+      max_events: 50
+      timeout_secs: 1
+    request:
+      headers:
+        X-API-Key: '${SIEM_API_KEY}'
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block

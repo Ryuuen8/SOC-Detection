@@ -1,0 +1,5 @@
+FROM python:3.12-alpine
+WORKDIR /opt/lab
+COPY telemetry/generate.py ./generate.py
+USER 0:0
+ENTRYPOINT ["python", "/opt/lab/generate.py"]

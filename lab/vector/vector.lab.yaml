@@ -1,0 +1,80 @@
+data_dir: /var/lib/vector
+
+sources:
+  nginx_access:
+    type: file
+    include: [/var/log/lab-nginx/access.log]
+    ignore_not_found: true
+    read_from: beginning
+  linux_auth:
+    type: file
+    include: [/var/log/lab-linux/auth.log]
+    ignore_not_found: true
+    read_from: beginning
+  linux_exec:
+    type: file
+    include: [/var/log/lab-linux/exec.log]
+    ignore_not_found: true
+    read_from: beginning
+  linux_file_events:
+    type: file
+    include: [/var/log/lab-linux/files.jsonl]
+    ignore_not_found: true
+    read_from: beginning
+
+transforms:
+  web_fields:
+    type: remap
+    inputs: [nginx_access]
+    source: |
+      line = string!(.message)
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = "web"
+      .host = {"name": "lab-web-tier", "os": "linux"}
+  auth_fields:
+    type: remap
+    inputs: [linux_auth]
+    source: |
+      line = string!(.message)
+      if strip_whitespace(line) == "" { abort }
+      .raw_log = line
+      .source_type = "sshd"
+      .host = {"name": "lab-linux-target", "os": "linux"}
+  exec_fields:
+    type: remap
+    inputs: [linux_exec]
+    source: |
+      parsed = parse_json!(.message)
+      . = parsed
+      .source_type = "lab_process"
+      .host = {"name": "lab-linux-target", "os": "linux"}
+      .event.category = "process"
+  file_fields:
+    type: remap
+    inputs: [linux_file_events]
+    source: |
+      parsed = parse_json!(.message)
+      . = parsed
+      .source_type = "lab_file"
+      .host = {"name": "lab-web-tier", "os": "linux"}
+      .event.category = "file"
+
+sinks:
+  siem_http:
+    type: http
+    inputs: [web_fields, auth_fields, exec_fields, file_fields]
+    uri: http://app:8000/api/v1/ingest
+    method: post
+    encoding:
+      codec: json
+    batch:
+      max_events: 50
+      timeout_secs: 1
+    request:
+      headers:
+        X-API-Key: '${SIEM_API_KEY}'
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block

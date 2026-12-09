@@ -13,6 +13,13 @@ RULES_PATH = DEFAULT_RULES_DIR
 ALERT_OUTBOX = "stream:alerts_outbox"
 # Only these brute-force detections prime the recent-IP/user sets consumed by rule 1004.
 RECENT_PRIMING_RULE_IDS = {"1001", "1002", "1003"}
+TRACKED_KILL_CHAIN_TACTICS = (
+    "reconnaissance",
+    "initial_access",
+    "execution",
+    "credential_access",
+    "discovery",
+)
 EMIT_ALERT_SCRIPT = """
 local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[2])
 if not claimed then return 0 end
@@ -317,7 +324,9 @@ class Correlator:
                             ids = list(dict.fromkeys(item[2] for item in parsed if len(item) == 3))[-100:]
                             rule_ids = list(dict.fromkeys(item[1] for item in parsed if len(item) == 3))
                             techniques = list(dict.fromkeys(str(r.get("mitre_technique")) for r in rules if str(r.get("rule_id")) in rule_ids))
-                            cross_alert = Alert(rule_id="9001", rule_uuid=chain_rule.get("id"), rule_name=chain_rule.get("name", "Cross-Tactic Kill Chain"), severity=15, description=f"Activity associated with {', '.join(sorted(tactics))} occurred on one entity within 30 minutes.", mitre_tactic="Multiple Tactics", mitre_technique="Cross-Tactic Correlation", matched_events=ids, correlated_rule_ids=rule_ids, mitre_techniques=techniques, source_ip=alert.source_ip, host_name=alert.host_name, user_name=alert.user_name, response={"action": "notify"})
+                            ordered_tactics = [tactic for tactic in TRACKED_KILL_CHAIN_TACTICS if tactic in tactics]
+                            ordered_tactics.extend(sorted(tactics.difference(ordered_tactics)))
+                            cross_alert = Alert(rule_id="9001", rule_uuid=chain_rule.get("id"), rule_name=chain_rule.get("name", "Cross-Tactic Kill Chain"), severity=15, description=f"Activity associated with {', '.join(ordered_tactics)} occurred on one entity within 30 minutes.", mitre_tactic="Multiple Tactics", mitre_technique="Cross-Tactic Correlation", matched_events=ids, correlated_rule_ids=rule_ids, mitre_techniques=techniques, source_ip=alert.source_ip, host_name=alert.host_name, user_name=alert.user_name, response={"action": "notify"})
                             key_id = alert.source_ip or alert.host_name
                             if await self._emit_alert(cross_alert, f"siem:cooldown:9001:{key_id}", int(chain_rule.get("cooldown") or 1800), ids, []):
                                 alerts.append(cross_alert)
@@ -326,8 +335,7 @@ class Correlator:
 
     @staticmethod
     def _tactic_tag(tactic: str) -> str:
-        known = {"reconnaissance": "reconnaissance", "credential access": "credential_access", "credential-access": "credential_access", "discovery": "discovery", "initial access": "initial_access", "initial-access": "initial_access"}
-        return known.get(tactic.lower(), tactic.lower().replace("-", "_").replace(" ", "_"))
+        return tactic.lower().replace("-", "_").replace(" ", "_")
 
     async def _emit_alert(self, alert: Alert, cooldown_key: str, cooldown: int, matched_ids: list[str], recent_keys: list[str]) -> bool:
         recent_keys = list(recent_keys[:2])

@@ -143,14 +143,23 @@ async def get_api_key(value: str) -> ApiKeyRow | None:
         return None
 
 
+def _sanitize_nuls(value: Any) -> Any:
+    """Keep PostgreSQL text values valid while preserving NUL bytes visibly."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\\0")
+    if isinstance(value, dict):
+        return {key: _sanitize_nuls(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_nuls(item) for item in value]
+    return value
+
+
 def _event_row(event: SecurityEvent) -> dict[str, Any]:
-    # PostgreSQL text columns reject NUL bytes. Some packet and binary syslog
-    # payloads contain them, so preserve the surrounding evidence while making
-    # the byte visible and safe to store.
-    raw_log = event.raw_log.replace("\x00", "\\0")
-    payload = event.model_dump(by_alias=True)
-    payload["raw_log"] = raw_log
-    return {"event_id": event.event_id, "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "mitre_tactic": event.mitre_tactic, "mitre_technique": event.mitre_technique, "rule_uuid": event.rule_uuid, "references": json.dumps(event.references), "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": raw_log}
+    # NUL bytes can occur in any decoded field, not only raw_log. Sanitize both
+    # the indexed columns and the JSON payload before passing them to PostgreSQL.
+    payload = _sanitize_nuls(event.model_dump(by_alias=True))
+    row = {"event_id": event.event_id, "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "mitre_tactic": event.mitre_tactic, "mitre_technique": event.mitre_technique, "rule_uuid": event.rule_uuid, "references": json.dumps(event.references), "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": payload["raw_log"]}
+    return _sanitize_nuls(row)
 
 
 async def persist_events(events: list[SecurityEvent]) -> None:

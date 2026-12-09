@@ -14,7 +14,7 @@ rules:
   detection:
     selection_category: {event.category: web}
     selection_payload:
-      http.path|contains: ["union select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version"]
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version"]
     condition: selection_category and selection_payload
   falsepositives: [Legitimate application searches containing SQL-like text.]
   level: high

@@ -45,7 +45,7 @@ def test_complete_tactic_rule_metadata_and_unique_identifiers():
     assert len(uuids) == len(set(uuids))
     for rule in rules:
         assert rule.references and rule.logsource and rule.falsepositives
-        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0006", "TA0007"}
+        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0002", "TA0006", "TA0007"}
         assert any(tag.startswith("attack.") for tag in rule.tags)
 
 

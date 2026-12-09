@@ -52,7 +52,9 @@ class File(BaseModel):
 
 class Process(BaseModel):
     name: str | None = None
+    executable: str | None = None
     command_line: str | None = None
+    parent_pid: str | None = None
     target_name: str | None = None
     access_mask: str | None = None
     object_name: str | None = None
