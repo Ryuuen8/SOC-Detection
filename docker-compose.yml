@@ -18,8 +18,22 @@ services:
       INGEST_RATE_LIMIT_PER_MIN: ${INGEST_RATE_LIMIT_PER_MIN:-${RATE_LIMIT_PER_MINUTE:-120}}
       MAX_PAYLOAD_BYTES: ${MAX_PAYLOAD_BYTES:-1048576}
       STREAM_WORKERS: ${STREAM_WORKERS:-2}
+      # Agent availability remains visible in the registry; keep health notices
+      # out of the attack-alert queue by default.
+      AGENT_STALENESS_SCANNER_ENABLED: ${AGENT_STALENESS_SCANNER_ENABLED:-false}
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
       RETENTION_SWEEP_SECONDS: ${RETENTION_SWEEP_SECONDS:-86400}
+      OIDC_ENABLED: ${OIDC_ENABLED:-false}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-http://localhost:${KEYCLOAK_PORT:-8080}/realms/soc-platform}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-soc-ui}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-soc-api}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/soc-platform/protocol/openid-connect/certs}
+      OIDC_ROLE_CLAIM: ${OIDC_ROLE_CLAIM:-realm_access.roles}
+      GEOIP_CITY_DB_PATH: ${GEOIP_CITY_DB_PATH:-}
+      GEOIP_ASN_DB_PATH: ${GEOIP_ASN_DB_PATH:-}
+      IP_GEO_CACHE_TTL_SECONDS: ${IP_GEO_CACHE_TTL_SECONDS:-86400}
+      CUSTOM_IOC_FEED_PATH: ${CUSTOM_IOC_FEED_PATH:-}
+      THREATFOX_AUTH_KEY: ${THREATFOX_AUTH_KEY:-}
     networks:
       - default
       - ssh_lab
@@ -54,6 +68,23 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    profiles: ["sso"]
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-keycloak-admin-change-me}
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8080}
+      KC_HOSTNAME_STRICT: "false"
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ./infra/keycloak/realm-soc-platform.json:/opt/keycloak/data/import/realm-soc-platform.json:ro
+    restart: unless-stopped
   ssh-test:
     profiles: ["lab"]
     build:
@@ -84,3 +115,4 @@ networks:
 volumes:
   redis_data:
   postgres_data:
+  keycloak_data:

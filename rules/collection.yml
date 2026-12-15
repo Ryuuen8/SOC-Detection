@@ -1,0 +1,128 @@
+rules:
+- rule_id: '8301'
+  rule_number: 8301
+  title: Suspicious Archive Staging in Temporary or Volatile Directories
+  id: 7acf8672-e49b-480a-b26a-b68f9e33f4bf
+  status: stable
+  name: Suspicious Archive Staging in Temporary or Volatile Directories
+  description: Detects archive utilities creating or handling archives in temporary, volatile, or sensitive local directories.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1560/001/
+  - https://attack.mitre.org/techniques/T1074/001/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_linux_name: {process.name|endswith: [tar, zip, gzip, bzip2, xz, 7z, 7za, rar]}
+    selection_linux_path:
+      process.command_line|contains: ['/tmp/', '/dev/shm/', '/var/tmp/', '/etc/', '/home/', '/root/', '/var/www/']
+    selection_windows_name: {process.name|endswith: [7z.exe, 7za.exe, rar.exe, winrar.exe, powershell.exe, pwsh.exe]}
+    selection_windows_operation:
+      process.command_line|contains: [Compress-Archive, ' a ', ' -p']
+    selection_windows_path:
+      process.command_line|contains: ["\\Temp\\", "\\Users\\Public\\", "\\ProgramData\\", "C:\\Users\\"]
+    condition: selection_category and ((selection_linux_name and selection_linux_path) or (selection_windows_name and selection_windows_operation and selection_windows_path))
+  falsepositives: [Legitimate software packaging, backups, and administrative archiving]
+  level: high
+  tags: [attack.collection, attack.t1560.001, attack.t1074.001]
+  severity: 11
+  mitre_tactic: Collection
+  mitre_tactic_id: TA0009
+  mitre_technique: T1560.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8302'
+  rule_number: 8302
+  title: Bulk Database Dump via Command Line Client
+  id: f7d116b1-4b29-46eb-9f39-695ec28eaf18
+  status: stable
+  name: Bulk Database Dump via Command Line Client
+  description: Detects database command-line utilities used to export databases or dump SQLite contents.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1005/
+  - https://attack.mitre.org/techniques/T1074/001/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_database_tools:
+      process.name|endswith: [mysqldump, mariadb-dump, pg_dump, pg_dumpall, mongodump, mysqldump.exe, pg_dump.exe]
+    selection_sqlite_name: {process.name|endswith: sqlite3}
+    selection_sqlite_dump: {process.command_line|contains: '.dump'}
+    condition: selection_category and (selection_database_tools or (selection_sqlite_name and selection_sqlite_dump))
+  falsepositives: [Authorized database exports, backups, and development workflows]
+  level: high
+  tags: [attack.collection, attack.t1005, attack.t1074.001]
+  severity: 11
+  mitre_tactic: Collection
+  mitre_tactic_id: TA0009
+  mitre_technique: T1005
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8303'
+  rule_number: 8303
+  title: Automated Sensitive File and Document Harvesting
+  id: 343bcc62-cf47-4c0f-bf89-585fc6d8c27d
+  status: stable
+  name: Automated Sensitive File and Document Harvesting
+  description: Detects command-line searches for sensitive document extensions, credentials, passwords, or secrets.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1005/
+  - https://attack.mitre.org/techniques/T1119/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_linux_name: {process.name|endswith: [find, grep, rg]}
+    selection_linux_terms:
+      process.command_line|contains: ['*.pem', '*.key', '*.p12', '*.pfx', '*.kdbx', '*.ovpn', '*.sql', '*.bak', '*.env', password, secret, credentials]
+    selection_windows_name: {process.name|endswith: [findstr.exe, where.exe, powershell.exe, pwsh.exe]}
+    selection_windows_terms:
+      process.command_line|contains: ['*.kdbx', '*.pfx', '*.pem', '*.ovpn', '*password*', '*secret*', password, secret, 'Get-ChildItem -Recurse']
+    condition: selection_category and ((selection_linux_name and selection_linux_terms) or (selection_windows_name and selection_windows_terms))
+  falsepositives: [Authorized searches, endpoint indexing, or security audits]
+  level: medium
+  tags: [attack.collection, attack.t1005, attack.t1119]
+  severity: 7
+  mitre_tactic: Collection
+  mitre_tactic_id: TA0009
+  mitre_technique: T1119
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8304'
+  rule_number: 8304
+  title: Local Data Staging Directory Archive or Dump Drop
+  id: 6949af60-1608-4456-99f4-b5a381cf37db
+  status: stable
+  name: Local Data Staging Directory Archive or Dump Drop
+  description: Detects archive and database dump files written into temporary or commonly accessible staging directories.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1074/001/
+  - https://attack.mitre.org/techniques/T1560/
+  logsource: {category: file_event, product: any}
+  detection:
+    selection_category: {event.category: file}
+    selection_staging_path:
+      file.path|contains: ['/tmp/', '/dev/shm/', '/var/tmp/', "\\Users\\Public\\", "\\Windows\\Temp\\"]
+    selection_staged_filename:
+      file.name|endswith: [.tar.gz, .tgz, .tar.bz2, .zip, .7z, .rar, .sql, .sql.gz, .dump]
+    condition: selection_category and selection_staging_path and selection_staged_filename
+  falsepositives: [Legitimate backups, temporary application exports, or software deployment]
+  level: medium
+  tags: [attack.collection, attack.t1074.001, attack.t1560]
+  severity: 7
+  mitre_tactic: Collection
+  mitre_tactic_id: TA0009
+  mitre_technique: T1074.001
+  threshold: 1
+  cooldown: 60

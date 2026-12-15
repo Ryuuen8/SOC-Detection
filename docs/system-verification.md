@@ -58,6 +58,6 @@ Tests explicitly confirm 1001, 1002, 1003, and 1004 (severity 15) in `test_siem_
 - Host hardening (UFW/iptables configuration on Kali) is still outside the repository; the stack parses firewall logs but does not install or configure firewall rules.
 - Syslog remains unauthenticated and should be restricted to trusted network sources.
 - The frontend exposes a global analyst API-key control in the top bar; saving or clearing a key immediately reloads the overview, alerts, detections, investigations, and event-search views. The Events page retains a duplicate key form bound to the same shared state.
-- API keys remain the only HTTP authentication mechanism for this development stage. Keycloak/SSO was evaluated and deferred; see [Authentication decision](authentication-decision.md).
+- API-key-only startup remains the default. The optional Keycloak SSO profile and OIDC scope checks are documented in [Authentication decision](authentication-decision.md).
 - There is no agent registry/enrollment/last-seen tracking yet; the planned Wazuh-inspired capability is described in the [Agent Manager Plan](agent-manager-plan.md).
 - The [IP Tracker Plan](ip-tracker-plan.md) is a stage-gated roadmap: Stage 1 (passive enrichment foundations) is next; attack-path tracking, map UI, and gated active traceroute are queued behind go/no-go decisions and are not implemented yet.

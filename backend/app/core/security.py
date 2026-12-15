@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from app.alerts.store import get_api_key
+from app.core.rbac import api_key_scopes, validate_oidc_token
+from app.core.security_types import Principal
 
 def _rate_limit_per_minute() -> int:
     # INGEST_RATE_LIMIT_PER_MIN is the documented name; the older name is still accepted.
@@ -21,25 +22,40 @@ API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 BEARER_SCHEME = HTTPBearer(auto_error=False)
 
 
-@dataclass(frozen=True)
-class ApiKeyPrincipal:
-    agent_id: str
-    source_name: str
-    is_admin: bool
-    key_hash: str
+ApiKeyPrincipal = Principal
 
 
 async def authenticate(request: Request, x_api_key: str | None = Security(API_KEY_HEADER), bearer: HTTPAuthorizationCredentials | None = Security(BEARER_SCHEME)) -> ApiKeyPrincipal:
+    if not x_api_key and bearer and os.getenv("OIDC_ENABLED", "false").lower() in {"1", "true", "yes", "on"}:
+        return await validate_oidc_token(bearer.credentials)
     key = x_api_key or (bearer.credentials if bearer else None)
     if not key:
         raise HTTPException(status_code=401, detail="API key required", headers={"WWW-Authenticate": "Bearer"})
     row = await get_api_key(key)
     if row is None:
         raise HTTPException(status_code=401, detail="Invalid or inactive API key", headers={"WWW-Authenticate": "Bearer"})
-    return ApiKeyPrincipal(agent_id=row.agent_id, source_name=row.source_name, is_admin=row.is_admin, key_hash=hashlib.sha256(key.encode("utf-8")).hexdigest())
+    return ApiKeyPrincipal(agent_id=row.agent_id, source_name=row.source_name, is_admin=row.is_admin,
+                           key_hash=hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                           scopes=api_key_scopes(is_admin=row.is_admin, principal_type=getattr(row, "principal_type", "analyst") or "analyst"),
+                           principal_type="admin" if row.is_admin else (getattr(row, "principal_type", "analyst") or "analyst"))
 
 
-async def enforce_ingest_rate_limit(request: Request, principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:
+async def authenticate_api_key(request: Request, x_api_key: str | None = Security(API_KEY_HEADER), bearer: HTTPAuthorizationCredentials | None = Security(BEARER_SCHEME)) -> ApiKeyPrincipal:
+    """API-key-only auth for machine ingestion and agent-scoped operations."""
+    key = x_api_key or (bearer.credentials if bearer else None)
+    if not key:
+        raise HTTPException(status_code=401, detail="API key required", headers={"WWW-Authenticate": "Bearer"})
+    row = await get_api_key(key)
+    if row is None:
+        raise HTTPException(status_code=401, detail="Invalid or inactive API key", headers={"WWW-Authenticate": "Bearer"})
+    principal_type = getattr(row, "principal_type", "analyst") or "analyst"
+    return ApiKeyPrincipal(agent_id=row.agent_id, source_name=row.source_name, is_admin=row.is_admin,
+                           key_hash=hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                           scopes=api_key_scopes(is_admin=row.is_admin, principal_type=principal_type),
+                           principal_type="admin" if row.is_admin else principal_type)
+
+
+async def enforce_ingest_rate_limit(request: Request, principal: ApiKeyPrincipal = Depends(authenticate_api_key)) -> ApiKeyPrincipal:
     remote_ip = request.client.host if request.client else "unknown"
     bucket = hashlib.sha256(f"{principal.key_hash}|{remote_ip}".encode("utf-8")).hexdigest()
     redis_key = f"siem:ratelimit:{bucket}"
@@ -67,6 +83,20 @@ async def enforce_ingest_rate_limit(request: Request, principal: ApiKeyPrincipal
 
 
 async def require_admin(principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:
-    if not principal.is_admin:
-        raise HTTPException(status_code=403, detail="Administrator API key required")
+    if "agent:admin" not in principal.scopes:
+        raise HTTPException(status_code=403, detail="Administrator permission required")
     return principal
+
+
+def require_scope(scope: str):
+    async def dependency(principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:
+        if scope not in principal.scopes:
+            raise HTTPException(status_code=403, detail=f"Permission {scope!r} is required")
+        return principal
+    return dependency
+
+
+require_agent_read = require_scope("agent:read")
+require_agent_write = require_scope("agent:write")
+require_soc_read = require_scope("soc:read")
+require_soc_admin = require_scope("soc:admin")

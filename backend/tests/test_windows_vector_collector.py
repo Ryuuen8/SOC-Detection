@@ -68,8 +68,9 @@ async def test_windows_vector_events_fire_existing_rules(redis_store):
 
     lsass = decode_event(vector_event(10, "Microsoft-Windows-Sysmon/Operational", {"SourceImage": "C:\\Tools\\reader.exe", "TargetImage": "C:\\Windows\\System32\\lsass.exe", "GrantedAccess": "0x1010", "User": "analyst"}))
     assert lsass.process.target_image.endswith("lsass.exe") and lsass.process.granted_access == "0x1010"
+    assert lsass.process.name == "reader.exe"
     alerts = await engine.evaluate(lsass)
-    assert any(alert.rule_id == "1006" for alert in alerts)
+    assert any(alert.rule_id == "3001" for alert in alerts)
 
     kerberoast = []
     for _ in range(3):

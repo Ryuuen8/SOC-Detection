@@ -1,7 +1,7 @@
 # IP Tracker / Attack Intelligence Plan
 
 Date: 2026-11-21  
-Status: Sequential, stage-gated roadmap — **Stage 1 is the only stage approved to start now**. Later stages are queued and require an explicit go/no-go decision.  
+Status: Sequential, stage-gated roadmap — **Stage 1 foundations and passive enrichment are implemented and awaiting review**. Later stages remain queued and require an explicit go/no-go decision.
 Scope: passive IP enrichment, attack-path tracking, threat-intel map UI, and strictly gated active traceroute.
 
 ## 1. Goal
@@ -115,6 +115,9 @@ Attack-path views are computed from existing `NormalizedEventRow` and `AlertRow`
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/intel/ip/{ip}` | Analyst | Return cached/fetched enrichment for an IP |
+| `GET` | `/api/v1/intel/iocs` | Analyst | List loaded IP indicators |
+| `POST` | `/api/v1/intel/iocs` | Admin | Add an IP indicator to the local Redis IOC set |
+| `DELETE` | `/api/v1/intel/iocs/{ip}` | Admin | Remove a local Redis IOC |
 | `POST` | `/api/v1/intel/ip/{ip}/refresh` | Admin | Force provider refresh |
 | `GET` | `/api/v1/intel/map` | Analyst | Geo points from alert source IPs with coordinates |
 | `GET` | `/api/v1/investigate/ip/{ip}` | Analyst | Timeline of events/alerts/users/hosts/tactics for an IP |
@@ -219,11 +222,11 @@ This is the only risky capability and is **disabled by default**.
 
 ## 10. Stage-gated roadmap
 
-**Current stage: Stage 1 — Foundations & passive enrichment.** Nothing beyond Stage 1 is scheduled.
+**Current stage: Stage 1 — Foundations & passive enrichment (implemented; review gate pending).** No later-stage functionality has been started.
 
 | Stage | Name | Scope | Exit criteria | Gate to next stage |
 |---|---|---|---|---|
-| **1** | Foundations & passive enrichment | Dependencies, env config, `IpEnrichmentRow`, Redis TTL cache, MaxMind GeoLite2 + reverse DNS providers, background enrichment worker, `GET /intel/ip` | Query an IP → cached geo/ASN/PTR result; provider failures degrade gracefully; backend tests green | Do we need external reputation and a map? If no, stop here. |
+| **1** | Foundations & passive enrichment | RFC1918/special IP classification; optional local GeoLite2 city/ASN with Redis TTL cache; Redis IOC feeds/import CLI; event and alert enrichment; Rule 9201; RBAC-protected intel and IOC endpoints; analyst UI cards | Query an IP → passive classification, optional offline geo/ASN, IOC details, and internal event/alert sightings; regressions pass | Review the Stage 1 result before an explicit go/no-go for Stage 2. |
 | **2** | Reputation & map UI | AbuseIPDB/RDAP providers, `GET /intel/map`, React map page, alert geo/ASN badges | Map shows deduplicated alert sources; badges visible on alerts | Do we need cross-event investigation? If no, stop. |
 | **3** | Attack-path tracker | `GET /investigate/ip`, timeline UI, pivot to events/alerts; then `networkx` graph as sub-step 3b | Analyst can reconstruct an IP's events, alerts, and tactic sequence; graph renders if 3b is approved | Do we need active path discovery? Only proceed with documented authorization. |
 | **4** | Active traceroute | Gated `scapy` worker, CIDR allowlist, admin-only API, `TracerouteRunRow`, results UI | Public targets denied by default; authorized targets audited; tests use loopback/mocks | Optional hardening only if scale/cost requires it. |
@@ -255,4 +258,4 @@ Notes:
 
 - Enrichment complements the [Agent Manager Plan](agent-manager-plan.md): agent identity answers "which sensor saw this"; IP intelligence answers "who is the source".
 - Map/timeline belong to the Forensics & SOC Workflows item in the [Project Scope and Roadmap](project-scope-and-roadmap.md).
-- API keys remain the auth mechanism; admin-only endpoints will map to OIDC roles if SSO is adopted later (see [Authentication decision](authentication-decision.md)).
+- API keys remain available; optional Keycloak OIDC roles now protect interactive SOC access (see [Authentication decision](authentication-decision.md)).

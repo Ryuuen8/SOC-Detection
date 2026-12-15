@@ -47,6 +47,9 @@ def test_normalizer_preserves_full_uri_body_and_file_fields():
     assert web.http.path == "/api?q=%2e%2e%2f" and web.http.request_body == "sample"
     file_event = decode_event({"event.category": "file", "file": {"path": r"C:\\inetpub\\wwwroot\\drop.aspx"}, "process": {"name": "w3wp.exe"}, "user": {"name": "SYSTEM"}})
     assert file_event.file.name == "drop.aspx" and file_event.file.extension == ".aspx"
+    access = decode_event('203.0.113.8 - - [10/Oct/2000:13:55:36 -0700] "GET /find?q=%27+OR+%271%27%3D%271 HTTP/1.1" 200 10 "-" "curl/8"')
+    assert access.http.path == "/find?q=%27+OR+%271%27%3D%271"
+    assert access.source.ip == "203.0.113.8"
 
 
 @pytest.mark.asyncio
@@ -61,6 +64,9 @@ async def test_web_attack_rules_and_webshell(redis_store):
         ("4003", "web", {"http.path": "/?x=;id;"}),
         ("4003", "web", {"http.path": "/?x=$(whoami)"}),
         ("4003", "web", {"http.path": "/?x=<script>alert(1)</script>"}),
+        ("4001", "web", {"http.path": "/?q=%27+OR+%271%27%3D%271"}),
+        ("4002", "web", {"http.path": "/%252e%252e%252fetc/passwd"}),
+        ("4003", "web", {"http.path": "/?x=%3cscript%3ealert(1)%3c/script%3e"}),
     ]
     for index, (rule_id, category, fields) in enumerate(cases):
         fields["source.ip"] = f"198.51.100.{index + 1}"
@@ -70,6 +76,8 @@ async def test_web_attack_rules_and_webshell(redis_store):
     for idx, suffix in enumerate((".php", ".jsp"), 20):
         alerts = await engine.evaluate(event("file", **{"file.path": f"/var/www/html/drop{suffix}", "file.name": f"drop{suffix}", "source.ip": f"198.51.100.{idx}"}))
         assert any(a.rule_id == "4004" and a.severity == 15 for a in alerts)
+    windows = await engine.evaluate(event("file", **{"file.path": r"C:\inetpub\wwwroot\drop.aspx", "file.name": "drop.aspx", "source.ip": "198.51.100.25"}))
+    assert any(a.rule_id == "4004" and a.severity == 15 for a in windows)
 
 
 @pytest.mark.asyncio

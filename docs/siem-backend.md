@@ -183,7 +183,7 @@ The channel is an integration hook. A separate, privileged response worker shoul
 - `app/engine/registry.py` — Pydantic validation, hot reload, filesystem watcher
 - `rules/credential_access.yml` — Brute force, credential dumping, credentials in files, and Kerberos detections
 - `app/alerts/store.py` — SQLAlchemy alert persistence
-- `app/core/security.py` — API key authentication and Redis rate limiting
+- `app/core/security.py` — API-key and optional OIDC authentication, scope checks, and Redis rate limiting
 - `app/workers/stream_worker.py` — Redis consumer groups, recovery, DLQ, and alert writer
 - `tests/test_siem_bruteforce.py` — Burst, allowlist, decoding, and success-correlation scenarios
 - `rules/reconnaissance.yml` — Network, web, DNS scanning, and recon-to-brute-force rules
@@ -193,7 +193,7 @@ The channel is an integration hook. A separate, privileged response worker shoul
 
 ## Operational boundaries
 
-- API keys are only shown once at creation; only SHA-256 hashes and agent metadata are stored. If `BOOTSTRAP_API_KEY` is configured it grants admin rights and should be a long random secret. Without it, create an admin token using the CLI below. API keys are the only HTTP auth mechanism for now; see [Authentication decision](authentication-decision.md) for the deferred SSO/OIDC plan.
+- API keys are only shown once at creation; only SHA-256 hashes and agent metadata are stored. If `BOOTSTRAP_API_KEY` is configured it grants admin rights and should be a long random secret. Without it, create an admin token using the CLI below. API keys remain the default; optional Keycloak OIDC scopes are available through the `sso` Compose profile. See [Authentication decision](authentication-decision.md).
 - Create a key with `docker compose exec app python -m app.cli create-key --agent-id edge-01 --source-name "Edge sensor"`; add `--admin` for rule reload privileges.
 - Raw telemetry and alert outbox records remain pending in durable Redis Streams until persistence and correlation work is complete. Processed stream entries are acknowledged and removed; normalized event payloads are retained in SQL for `EVENT_RETENTION_DAYS` (default 30). Malformed stream messages are copied to `stream:dlq` for inspection.
 - Redis uses AOF with `appendfsync everysec`; a hard host failure can still lose the most recent fsync interval. Persist both named volumes when backing up the local stack.

@@ -1,0 +1,326 @@
+rules:
+- rule_id: '2005'
+  title: System Network and Account Discovery Burst
+  id: 6ea73936-0c6a-4350-9196-61bed493edd8
+  status: test
+  name: System Network and Account Discovery Burst
+  description: Four distinct discovery commands from one user and host within 120 seconds.
+  references:
+  - https://attack.mitre.org/techniques/T1082/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation/
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: process_creation
+  detection:
+    selection: &id001
+      event.category: process
+      process.command_line|re: '(?i)(whoami|\bid\b|uname(?: -a)?|cat /etc/passwd|ip addr|ss -tulpn|netstat|arp -a|net user|systeminfo)'
+    filter_windows_host: {host.os: windows}
+    condition: selection and not filter_windows_host
+  falsepositives:
+  - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
+  level: high
+  tags:
+  - attack.discovery
+  - attack.t1082
+  severity: 9
+  mitre_tactic: Discovery
+  mitre_technique: T1082
+  selection: *id001
+  timeframe: 120
+  group_by:
+  - user.name
+  - host.name
+  threshold: 4
+  group_mode: all
+  response: notify
+  cooldown: 120
+  distinct_field: process.command_line
+  distinct_threshold: 4
+  mitre_tactic_id: TA0007
+- rule_id: '5001'
+  title: BloodHound and LDAP Enumeration
+  id: e051d6ba-44f2-4e1e-86d0-1f8c31711b25
+  status: test
+  name: BloodHound and LDAP Enumeration
+  description: Detects BloodHound, SharpHound, or ldapsearch discovery tooling.
+  references:
+  - https://attack.mitre.org/techniques/T1069/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation/
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: process_creation
+    product: windows
+  detection:
+    selection: &id002
+      event.category: process
+      process.command_line|contains:
+      - bloodhound
+      - sharphound
+      - invoke-bloodhound
+      - ldapsearch
+    condition: selection
+  falsepositives:
+  - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
+  level: high
+  tags:
+  - attack.discovery
+  - attack.t1069.002
+  severity: 11
+  mitre_tactic: Discovery
+  mitre_technique: T1069.002
+  selection: *id002
+  timeframe: 1
+  group_by: []
+  threshold: 1
+  group_mode: all
+  response: notify
+  cooldown: 1
+  mitre_tactic_id: TA0007
+- rule_id: '5002'
+  title: Windows SMB Share Access Enumeration
+  id: 1c478e07-013b-4514-a66a-169639715e46
+  status: test
+  name: Windows SMB Share Access Enumeration
+  description: Repeated Windows Security Event 5140 share access from one client.
+  references:
+  - https://attack.mitre.org/techniques/T1135/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation/
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    product: windows
+    service: security
+  detection:
+    selection: &id003
+      event.category: network
+      event.code: '5140'
+      event.action: smb_share_access
+    filter_admin_share:
+      winlog.share_name|contains: ['ADMIN$', 'C$', 'IPC$']
+    condition: selection and not filter_admin_share
+  falsepositives:
+  - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
+  level: medium
+  tags:
+  - attack.discovery
+  - attack.t1135
+  severity: 7
+  mitre_tactic: Discovery
+  mitre_technique: T1135
+  selection: *id003
+  timeframe: 60
+  group_by:
+  - source.ip
+  threshold: 5
+  group_mode: all
+  response: notify
+  cooldown: 60
+  mitre_tactic_id: TA0007
+- rule_id: '5003'
+  title: SMB Client Share Enumeration
+  id: 866e1818-73bb-49fe-b61d-d376c5d17873
+  status: test
+  name: SMB Client Share Enumeration
+  description: Repeated smbclient -L commands from one source.
+  references:
+  - https://attack.mitre.org/techniques/T1135/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation/
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    product: linux
+    category: process_creation
+  detection:
+    selection: &id004
+      event.category: process
+      process.command_line|contains: smbclient -L
+    condition: selection
+  falsepositives:
+  - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
+  level: medium
+  tags:
+  - attack.discovery
+  - attack.t1135
+  severity: 7
+  mitre_tactic: Discovery
+  mitre_technique: T1135
+  selection: *id004
+  timeframe: 60
+  group_by:
+  - source.ip
+  threshold: 5
+  group_mode: all
+  response: notify
+  cooldown: 60
+  mitre_tactic_id: TA0007
+- rule_id: '5004'
+  rule_number: 5004
+  title: Local System and Network Discovery Burst
+  id: ee1cdad4-c171-4cc2-ac77-ef97dc804e43
+  status: test
+  name: Local System and Network Discovery Burst
+  description: Four distinct host, account, or network discovery commands from one user on one host within 120 seconds.
+  references:
+  - https://attack.mitre.org/techniques/T1082/
+  - https://attack.mitre.org/techniques/T1016/
+  - https://attack.mitre.org/techniques/T1087/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: process_creation
+  detection:
+    selection:
+      event.category: process
+      host.os: windows
+      process.command_line|re: (?i)(?:^|[\s;&|])(?:whoami|id|uname(?:\s+-a)?|ip\s+addr|ifconfig|ss\s+-tulpn|netstat|arp\s+-a|cat\s+/etc/passwd|systeminfo|net\s+user|net\s+localgroup\s+administrators)(?:\s|$)
+    condition: selection
+  falsepositives:
+  - Administrator inventory and endpoint management scripts.
+  level: medium
+  tags:
+  - attack.discovery
+  - attack.t1082
+  - attack.t1016
+  - attack.t1087.001
+  severity: 7
+  mitre_tactic: Discovery
+  mitre_tactic_id: TA0007
+  mitre_technique: T1082
+  selection:
+    event.category: process
+    host.os: windows
+    process.command_line|re: (?i)(?:^|[\s;&|])(?:whoami|id|uname(?:\s+-a)?|ip\s+addr|ifconfig|ss\s+-tulpn|netstat|arp\s+-a|cat\s+/etc/passwd|systeminfo|net\s+user|net\s+localgroup\s+administrators)(?:\s|$)
+  timeframe: 120
+  group_by:
+  - user.name
+  - host.name
+  threshold: 4
+  distinct_field: process.command_line
+  distinct_threshold: 4
+  cooldown: 120
+- rule_id: '5005'
+  rule_number: 5005
+  title: Active Directory and Domain Enumeration
+  id: 2f58c206-972a-4494-bc65-5055e9c2ee8c
+  status: test
+  name: Active Directory and Domain Enumeration
+  description: Detects domain trust, group, and directory enumeration commands distinct from BloodHound and LDAP tooling.
+  references:
+  - https://attack.mitre.org/techniques/T1087/002/
+  - https://attack.mitre.org/techniques/T1069/002/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: process_creation
+  detection:
+    selection:
+      event.category: process
+      process.command_line|contains:
+      - nltest /domain_trusts
+      - nltest /dclist
+      - net group "Domain Admins"
+      - dsquery
+    condition: selection
+  falsepositives:
+  - Authorized identity audits and directory administration.
+  level: high
+  tags:
+  - attack.discovery
+  - attack.t1087.002
+  severity: 11
+  mitre_tactic: Discovery
+  mitre_tactic_id: TA0007
+  mitre_technique: T1087.002
+  selection:
+    event.category: process
+    process.command_line|contains:
+    - nltest /domain_trusts
+    - nltest /dclist
+    - net group "Domain Admins"
+    - dsquery
+  threshold: 1
+  cooldown: 60
+- rule_id: '5006'
+  rule_number: 5006
+  title: Network Share Enumeration Commands
+  id: f5dc2abd-6486-42bf-8b4e-0359bfd58ad8
+  status: test
+  name: Network Share Enumeration Commands
+  description: Detects commands used to enumerate remote network shares.
+  references:
+  - https://attack.mitre.org/techniques/T1135/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: process_creation
+  detection:
+    selection:
+      event.category: process
+      process.command_line|contains:
+      - net view
+      - net share
+      - enum4linux
+    condition: selection
+  falsepositives:
+  - Authorized system administration and network inventory.
+  level: medium
+  tags:
+  - attack.discovery
+  - attack.t1135
+  severity: 7
+  mitre_tactic: Discovery
+  mitre_tactic_id: TA0007
+  mitre_technique: T1135
+  selection:
+    event.category: process
+    process.command_line|contains:
+    - net view
+    - net share
+    - enum4linux
+  threshold: 1
+  cooldown: 60
+- rule_id: '9001'
+  title: Cross-Tactic Kill Chain Correlation
+  id: 376cbf38-0bf4-4efe-9000-a99744ca20e5
+  status: test
+  name: Cross-Tactic Kill Chain Correlation
+  description: Escalates when one host or source is associated with alerts spanning two or more ATT&CK tactics within 30 minutes.
+  references:
+  - https://attack.mitre.org/techniques/T1082/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation/
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource:
+    category: correlation
+    product: any
+  detection:
+    selection: &id005
+      event.category:
+      - network
+      - web
+      - process
+      - authentication
+    condition: selection
+  falsepositives:
+  - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
+  level: critical
+  tags:
+  - attack.discovery
+  - attack.t1082
+  severity: 15
+  mitre_tactic: Discovery
+  mitre_technique: T1082
+  selection: *id005
+  timeframe: 1800
+  group_by:
+  - source.ip
+  threshold: 1
+  group_mode: all
+  response: notify
+  cooldown: 1800
+  correlation_type: cross_tactic
+  mitre_tactic_id: TA0007

@@ -5,8 +5,10 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, unquote_plus
 
 from app.engine.registry import DEFAULT_RULES_DIR, RuleRegistry
+from app.engine.tool_identifier import identify_tool
 from app.schemas.events import Alert, SecurityEvent
 
 RULES_PATH = DEFAULT_RULES_DIR
@@ -17,8 +19,16 @@ TRACKED_KILL_CHAIN_TACTICS = (
     "reconnaissance",
     "initial_access",
     "execution",
+    "persistence",
+    "privilege_escalation",
+    "defense_evasion",
     "credential_access",
     "discovery",
+    "lateral_movement",
+    "collection",
+    "command_and_control",
+    "exfiltration",
+    "impact",
 )
 EMIT_ALERT_SCRIPT = """
 local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[2])
@@ -95,17 +105,32 @@ class Correlator:
                 return False
 
             def one_match(actual: Any, pattern: Any) -> bool:
-                text = str(actual)
                 candidate = str(pattern)
-                if "re" in modifiers or "regex" in modifiers:
-                    return re.search(candidate, text) is not None
-                if "contains" in modifiers:
-                    return candidate.lower() in text.lower()
-                if "startswith" in modifiers:
-                    return text.lower().startswith(candidate.lower())
-                if "endswith" in modifiers:
-                    return text.lower().endswith(candidate.lower())
-                return text.lower() == candidate.lower()
+                texts = [str(actual)]
+                # Keep the event's original URI intact, but also compare against
+                # percent-decoded forms. Apply twice for common double-encoded
+                # traversal strings while retaining plus signs and form-style
+                # spaces as separate candidates.
+                if field in {"http.path", "http.request_body"}:
+                    for _ in range(2):
+                        prior = list(texts)
+                        texts.extend(decoded for text in prior for decoded in (unquote(text), unquote_plus(text)) if decoded not in texts)
+                for text in texts:
+                    if "re" in modifiers or "regex" in modifiers:
+                        if re.search(candidate, text) is not None:
+                            return True
+                    elif "contains" in modifiers:
+                        if candidate.lower() in text.lower():
+                            return True
+                    elif "startswith" in modifiers:
+                        if text.lower().startswith(candidate.lower()):
+                            return True
+                    elif "endswith" in modifiers:
+                        if text.lower().endswith(candidate.lower()):
+                            return True
+                    elif text.lower() == candidate.lower():
+                        return True
+                return False
 
             # Sigma lists are OR by default; |all requires every listed value.
             if "all" in modifiers:
@@ -308,6 +333,9 @@ class Correlator:
             for alert in list(alerts):
                 if alert.rule_id == "9001":
                     continue
+                # Operational health notifications do not represent ATT&CK activity.
+                if event.event_category == "agent":
+                    continue
                 tactic = self._tactic_tag(alert.mitre_tactic)
                 entity_keys = [f"siem:killchain:ip:{alert.source_ip}" for _ in [0] if alert.source_ip]
                 entity_keys += [f"siem:killchain:host:{alert.host_name}" for _ in [0] if alert.host_name]
@@ -326,7 +354,7 @@ class Correlator:
                             techniques = list(dict.fromkeys(str(r.get("mitre_technique")) for r in rules if str(r.get("rule_id")) in rule_ids))
                             ordered_tactics = [tactic for tactic in TRACKED_KILL_CHAIN_TACTICS if tactic in tactics]
                             ordered_tactics.extend(sorted(tactics.difference(ordered_tactics)))
-                            cross_alert = Alert(rule_id="9001", rule_uuid=chain_rule.get("id"), rule_name=chain_rule.get("name", "Cross-Tactic Kill Chain"), severity=15, description=f"Activity associated with {', '.join(ordered_tactics)} occurred on one entity within 30 minutes.", mitre_tactic="Multiple Tactics", mitre_technique="Cross-Tactic Correlation", matched_events=ids, correlated_rule_ids=rule_ids, mitre_techniques=techniques, source_ip=alert.source_ip, host_name=alert.host_name, user_name=alert.user_name, response={"action": "notify"})
+                            cross_alert = Alert(rule_id="9001", rule_number=9001, detected_tool=identify_tool(event), rule_uuid=chain_rule.get("id"), rule_name=chain_rule.get("name", "Cross-Tactic Kill Chain"), severity=15, description=f"Activity associated with {', '.join(ordered_tactics)} occurred on one entity within 30 minutes.", mitre_tactic="Multiple Tactics", mitre_technique="Cross-Tactic Correlation", matched_events=ids, correlated_rule_ids=rule_ids, mitre_techniques=techniques, source_ip=alert.source_ip, host_name=alert.host_name, user_name=alert.user_name, response={"action": "notify"}, enrichment=alert.enrichment, ioc_matched=alert.ioc_matched)
                             key_id = alert.source_ip or alert.host_name
                             if await self._emit_alert(cross_alert, f"siem:cooldown:9001:{key_id}", int(chain_rule.get("cooldown") or 1800), ids, []):
                                 alerts.append(cross_alert)
@@ -347,4 +375,15 @@ class Correlator:
     def _alert(rule: dict[str, Any], event: SecurityEvent, matched: list[str]) -> Alert:
         response = {"action": "block", "ip": event.source.ip, "duration_seconds": 3600} if rule.get("response") == "block_source" and event.source.ip else {"action": "notify"}
         severity = 15 if str(rule.get("rule_id")) == "4001" and event.http.status_code == 200 else int(rule["severity"])
-        return Alert(rule_id=str(rule["rule_id"]), rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=severity, description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response)
+        rule_id = str(rule["rule_id"])
+        enrichment = dict(event.enrichment or {})
+        ioc_matched = any((enrichment.get(key) or {}).get("is_ioc") for key in ("source_ip", "destination_ip"))
+        if ioc_matched:
+            # Preserve the established low/medium/high/critical score bands.
+            severity = 4 if severity < 4 else 7 if severity < 7 else 11 if severity < 11 else 15 if severity < 15 else severity
+        if rule_id == "9201":
+            details = enrichment.get("source_ip") if (enrichment.get("source_ip") or {}).get("is_ioc") else enrichment.get("destination_ip", {})
+            detected_tool = details.get("malware_family") or "threat-intel-ioc"
+        else:
+            detected_tool = identify_tool(event)
+        return Alert(rule_id=rule_id, rule_number=int(rule_id) if rule_id.isdigit() else None, detected_tool=detected_tool, rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=severity, description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response, enrichment=enrichment, ioc_matched=ioc_matched)

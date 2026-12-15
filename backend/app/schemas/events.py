@@ -50,6 +50,11 @@ class File(BaseModel):
     extension: str | None = None
 
 
+class Registry(BaseModel):
+    target_object: str | None = None
+    details: str | None = None
+
+
 class Process(BaseModel):
     name: str | None = None
     executable: str | None = None
@@ -68,6 +73,7 @@ class Winlog(BaseModel):
     ticket_encryption_type: str | None = None
     service_name: str | None = None
     share_name: str | None = None
+    privileges: list[str] = Field(default_factory=list)
 
 
 class User(BaseModel):
@@ -85,6 +91,7 @@ class SecurityEvent(BaseModel):
     dns: DNS = Field(default_factory=DNS)
     http: Http = Field(default_factory=Http)
     file: File = Field(default_factory=File)
+    registry: Registry = Field(default_factory=Registry)
     process: Process = Field(default_factory=Process)
     winlog: Winlog = Field(default_factory=Winlog)
     user: User = Field(default_factory=User)
@@ -99,9 +106,12 @@ class SecurityEvent(BaseModel):
     logon_type: str | None = None
     raw_log: str = ""
     labels: dict[str, Any] = Field(default_factory=dict)
+    enrichment: dict[str, Any] = Field(default_factory=dict)
 
     def field_value(self, path: str) -> Any:
         aliases = {"event.category": "event_category", "event.outcome": "event_outcome", "event.action": "event_action", "event.code": "event_code"}
+        if path in {"registry.target_object", "registry.details"}:
+            return getattr(self.registry, path.split(".", 1)[1], None)
         if path == "dns.question.name":
             return self.dns.query_name
         if path == "dns.question.type":
@@ -120,7 +130,9 @@ class Alert(BaseModel):
     alert_id: str = Field(default_factory=lambda: str(uuid4()))
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     rule_id: str
+    rule_number: int | None = None
     rule_uuid: str | None = None
+    detected_tool: str = "unknown/native-shell"
     references: list[str] = Field(default_factory=list)
     correlated_rule_ids: list[str] = Field(default_factory=list)
     mitre_techniques: list[str] = Field(default_factory=list)
@@ -135,4 +147,10 @@ class Alert(BaseModel):
     user_name: str | None = None
     status: str = "open"
     response: dict[str, Any] | None = None
+    enrichment: dict[str, Any] = Field(default_factory=dict)
+    ioc_matched: bool = False
+    triage_status: str = "new"
+    assigned_to: str | None = None
+    triage_notes: list[dict[str, str]] = Field(default_factory=list)
+    updated_at: datetime | None = None
 

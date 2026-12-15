@@ -1,0 +1,167 @@
+rules:
+- rule_id: '8201'
+  rule_number: 8201
+  title: SSH Lateral Movement and Tunneling
+  id: 252b4776-f909-40cb-aea2-9c0ebc269a4f
+  status: stable
+  name: SSH Lateral Movement and Tunneling
+  description: Detects SSH clients and file transfer tools used with identity files, agent forwarding, tunnels, proxying, or relaxed host key validation.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/linux/process_creation/proc_creation_lnx_ssh_lateral_movement.yml
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1021/004/
+  - https://attack.mitre.org/techniques/T1572/
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_client: {process.name|endswith: [ssh, scp, sftp, sshpass]}
+    selection_options:
+      process.command_line|contains: [' -i ', StrictHostKeyChecking=no, UserKnownHostsFile=/dev/null, ' -A ', ' -L ', ' -D ', 'sshpass -p', ProxyJump, ProxyCommand]
+    condition: selection_category and selection_client and selection_options
+  falsepositives: [Authorized remote administration, file transfer, or SSH tunneling]
+  level: high
+  tags: [attack.lateral-movement, attack.t1021.004, attack.t1572]
+  severity: 11
+  mitre_tactic: Lateral Movement
+  mitre_tactic_id: TA0008
+  mitre_technique: T1021.004
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8202'
+  rule_number: 8202
+  title: SMB Administrative Share Access
+  id: 56dcfe96-ae67-4331-8be1-c150513ec529
+  status: stable
+  name: SMB Administrative Share Access
+  description: Detects access to Windows administrative shares or use of net use to connect to them.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/security/win_security_smb_admin_share_access.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_net_use_admin_share.yml
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1021/002/
+  logsource: {product: windows, service: security}
+  detection:
+    selection_share_event: {event.code: ['5140', '5145']}
+    selection_share_path:
+      process.command_line|contains: ['\ADMIN$', '\C$', '\IPC$']
+    selection_file_path:
+      file.path|contains: ['\ADMIN$', '\C$', '\IPC$']
+    selection_net_process:
+      event.category: process
+      process.name|endswith: [net.exe, net1.exe]
+    selection_net_use: {process.command_line|contains: use}
+    selection_net_share:
+      process.command_line|contains: ['\ADMIN$', '\C$', '\IPC$']
+    condition: (selection_share_event and (selection_share_path or selection_file_path)) or (selection_net_process and selection_net_use and selection_net_share)
+  falsepositives: [Authorized systems administration and software deployment]
+  level: high
+  tags: [attack.lateral-movement, attack.t1021.002]
+  severity: 11
+  mitre_tactic: Lateral Movement
+  mitre_tactic_id: TA0008
+  mitre_technique: T1021.002
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8203'
+  rule_number: 8203
+  title: Remote Service and PsExec Lateral Execution
+  id: 5638590b-49aa-430d-a414-ab76229e4c1b
+  status: stable
+  name: Remote Service and PsExec Lateral Execution
+  description: Detects PsExec family utilities and common Impacket or related remote execution tools.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_psexec_execution.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/linux/process_creation/proc_creation_lnx_impacket_lateral.yml
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1021/002/
+  - https://attack.mitre.org/techniques/T1569/002/
+  logsource: {category: process_creation, product: windows}
+  detection:
+    selection_category: {event.category: process}
+    selection_process: {process.name|endswith: [psexec.exe, psexec64.exe, paexec.exe, psexesvc.exe]}
+    selection_tools:
+      process.command_line|contains: [psexec.py, smbexec.py, wmiexec.py, atexec.py, dcomexec.py, crackmapexec, netexec, evil-winrm]
+    selection_service_parent: {process.parent_name|endswith: services.exe}
+    selection_service_command:
+      process.command_line|contains: [PSEXESVC, 'cmd.exe /Q /c', '\ADMIN$\']
+    condition: selection_category and (selection_process or selection_tools or (selection_service_parent and selection_service_command))
+  falsepositives: [Authorized remote administration and endpoint management tools]
+  level: critical
+  tags: [attack.lateral-movement, attack.t1021.002, attack.t1569.002]
+  severity: 15
+  mitre_tactic: Lateral Movement
+  mitre_tactic_id: TA0008
+  mitre_technique: T1569.002
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8204'
+  rule_number: 8204
+  title: Remote WMI and WinRM Execution
+  id: 6d7707fb-45a1-49b7-9a40-148dc6d0751a
+  status: stable
+  name: Remote WMI and WinRM Execution
+  description: Detects remote process creation through WMI, WinRM, and PowerShell remoting.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_wmic_remote_process_creation.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_winrm_lateral_movement.yml
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1047/
+  - https://attack.mitre.org/techniques/T1021/006/
+  logsource: {category: process_creation, product: windows}
+  detection:
+    selection_category: {event.category: process}
+    selection_wmic_name: {process.name|endswith: wmic.exe}
+    selection_wmic_node: {process.command_line|contains: '/node:'}
+    selection_wmic_create: {process.command_line|contains: 'process call create'}
+    selection_remoting_name: {process.name|endswith: [powershell.exe, pwsh.exe, winrs.exe]}
+    selection_remoting_command:
+      process.command_line|contains: [Enter-PSSession, 'Invoke-Command -ComputerName', New-PSSession, 'winrs -r:']
+    selection_winrm_parent: {process.parent_name|endswith: wsmprovhost.exe}
+    selection_winrm_child: {process.name|endswith: [cmd.exe, powershell.exe, pwsh.exe, whoami.exe]}
+    condition: selection_category and ((selection_wmic_name and selection_wmic_node and selection_wmic_create) or (selection_remoting_name and selection_remoting_command) or (selection_winrm_parent and selection_winrm_child))
+  falsepositives: [Authorized remote administration and automation]
+  level: high
+  tags: [attack.lateral-movement, attack.t1047, attack.t1021.006]
+  severity: 11
+  mitre_tactic: Lateral Movement
+  mitre_tactic_id: TA0008
+  mitre_technique: T1047
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8205'
+  rule_number: 8205
+  title: Pass the Hash and Remote Desktop Pivoting
+  id: 48eab392-9095-45cf-8ff6-54a8369ac95a
+  status: stable
+  name: Pass the Hash and Remote Desktop Pivoting
+  description: Detects successful NTLM network logons associated with non-machine accounts and command-line RDP clients using remote authentication options.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/builtin/security/win_security_pass_the_hash_ntlm.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_mstsc_lateral.yml
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1550/002/
+  - https://attack.mitre.org/techniques/T1021/001/
+  logsource: {product: windows, service: security}
+  detection:
+    selection_logon_event: {event.code: '4624', event.outcome: success, logon_type: '3'}
+    selection_ntlm: {labels.authentication_package|contains: NTLM}
+    selection_logon_source: {source.ip|exists: true}
+    filter_machine_account: {user.name|endswith: '$'}
+    selection_rdp_category: {event.category: process}
+    selection_rdp_name: {process.name|endswith: [mstsc.exe, xfreerdp, rdesktop]}
+    selection_rdp_options:
+      process.command_line|contains: ['/v:', '/v ', '/u:', '/pth:']
+    condition: (selection_logon_event and selection_ntlm and selection_logon_source and not filter_machine_account) or (selection_rdp_category and selection_rdp_name and selection_rdp_options)
+  falsepositives: [Authorized NTLM authentication and remote desktop administration]
+  level: high
+  tags: [attack.lateral-movement, attack.t1550.002, attack.t1021.001]
+  severity: 11
+  mitre_tactic: Lateral Movement
+  mitre_tactic_id: TA0008
+  mitre_technique: T1550.002
+  threshold: 1
+  cooldown: 60

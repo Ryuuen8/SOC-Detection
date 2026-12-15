@@ -1,0 +1,78 @@
+{
+  "realm": "soc-platform",
+  "enabled": true,
+  "displayName": "SignalScope SOC Platform",
+  "sslRequired": "none",
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      { "name": "soc-analyst", "description": "Read alerts, events, rules, and agent inventory" },
+      { "name": "soc-operator", "description": "Triage alerts and manage agent configuration and response" },
+      { "name": "soc-admin", "description": "Enroll and remove agents, rotate keys, and manage IOCs" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "soc-ui",
+      "name": "SignalScope web console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:5173/*", "http://localhost:3000/*"],
+      "webOrigins": ["+"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost:3000/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "SOC API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": { "included.client.audience": "soc-api", "id.token.claim": "false", "access.token.claim": "true" }
+        },
+        {
+          "name": "Realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": { "claim.name": "realm_access.roles", "jsonType.label": "String", "multivalued": "true", "id.token.claim": "false", "access.token.claim": "true", "userinfo.token.claim": "false" }
+        }
+      ],
+      "defaultClientScopes": ["web-origins", "acr", "roles", "profile", "email"]
+    },
+    {
+      "clientId": "soc-api",
+      "name": "SignalScope API audience",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@localhost",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "admin123", "temporary": false }],
+      "realmRoles": ["soc-admin", "soc-operator", "soc-analyst"]
+    },
+    {
+      "username": "analyst",
+      "enabled": true,
+      "email": "analyst@localhost",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "analyst123", "temporary": false }],
+      "realmRoles": ["soc-analyst"]
+    }
+  ]
+}

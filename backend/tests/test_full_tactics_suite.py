@@ -45,7 +45,7 @@ def test_complete_tactic_rule_metadata_and_unique_identifiers():
     assert len(uuids) == len(set(uuids))
     for rule in rules:
         assert rule.references and rule.logsource and rule.falsepositives
-        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0002", "TA0006", "TA0007"}
+        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0002", "TA0003", "TA0004", "TA0005", "TA0006", "TA0007", "TA0008", "TA0009", "TA0010", "TA0011", "TA0040"}
         assert any(tag.startswith("attack.") for tag in rule.tags)
 
 
@@ -68,7 +68,7 @@ async def test_stateless_credential_recon_and_directory_rules(redis_store):
         event("network", **{"event.outcome": "blocked", "network.tcp_flags": "XMAS"}),
         event("process", **{"process.command_line": "SharpHound.exe -c All"}),
     ]
-    expected = ("1005", "1006", "1007", "2002", "5005")
+    expected = ("3003", "1006", "3005", "2002", "5001")
     for item, rule_id in zip(events, expected):
         assert any(alert.rule_id == rule_id for alert in await engine.evaluate(item)), rule_id
 
@@ -103,7 +103,7 @@ async def test_stateful_network_web_dns_kerberos_and_discovery_rules(redis_store
 
     fired = []
     for command in ("whoami", "uname -a", "ip addr", "ss -tulpn"):
-        fired.extend(await engine.evaluate(event("process", **{"source.ip": "198.51.100.25", "host.name": "ws-1", "user.name": "analyst", "process.command_line": command})))
+        fired.extend(await engine.evaluate(event("process", **{"source.ip": "198.51.100.25", "host.name": "ws-1", "host.os": "windows", "user.name": "analyst", "process.command_line": command})))
     assert any(alert.rule_id == "5004" for alert in fired)
 
 

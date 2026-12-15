@@ -13,7 +13,7 @@ import pytest_asyncio
 import redis.asyncio as redis
 from sqlalchemy import delete, select
 
-from app.alerts.store import AlertEventRow, AlertRow, ApiKeyRow, NormalizedEventRow, SessionLocal, create_api_key_record, ensure_bootstrap_key, events_for_alert, get_api_key, hash_api_key, init_db, persist_events, save_alert, engine as database_engine
+from app.alerts.store import AlertEventRow, AlertRow, ApiKeyRow, NormalizedEventRow, SessionLocal, create_api_key_record, ensure_bootstrap_key, events_for_alert, get_api_key, hash_api_key, init_db, list_alerts, persist_events, save_alert, engine as database_engine
 from app.api.main import app as service_app
 from app.core import security
 from app.engine.correlator import Correlator
@@ -41,6 +41,9 @@ async def redis_store():
 
 @pytest_asyncio.fixture(autouse=True)
 async def database():
+    # AsyncEngine's pool must not carry asyncpg connections across pytest loops
+    # after CLI integration tests have disposed/recreated the shared engine.
+    await database_engine.dispose()
     await init_db()
     try:
         yield
@@ -299,8 +302,9 @@ def test_rate_limit_env_name_precedence_and_legacy_alias(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ingestion_auth_rate_limit_and_admin_reload_endpoint(redis_store, monkeypatch, tmp_path):
-    token = await create_api_key_record("rate-test", "rate test agent", is_admin=False)
-    admin_token = await create_api_key_record("admin-test", "admin test agent", is_admin=True)
+    suffix = uuid.uuid4().hex[:10]
+    token = await create_api_key_record(f"rate-test-{suffix}", "rate test agent", is_admin=False)
+    admin_token = await create_api_key_record(f"admin-test-{suffix}", "admin test agent", is_admin=True)
     monkeypatch.setattr(security, "RATE_LIMIT_PER_MINUTE", 1)
     service_app.state.redis = redis_store
     rules_file = tmp_path / "live.yml"
@@ -350,12 +354,15 @@ async def test_ingestion_auth_rate_limit_and_admin_reload_endpoint(redis_store, 
 async def test_normalized_event_is_persisted_and_linked_to_alert():
     event_id = str(uuid.uuid4())
     event = SecurityEvent(event_id=event_id, timestamp=datetime.now(timezone.utc), host={"name": "audit-host"}, source={"ip": "203.0.113.155"}, user={"name": "audit-user"}, **{"event.category": "authentication", "event.outcome": "failure"}, raw_log="audit fixture")
-    alert = Alert(rule_id="audit-test", rule_name="Audit linkage test", severity=9, matched_events=[event_id], source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name)
+    alert = Alert(rule_id="8601", rule_number=8601, detected_tool="vssadmin", rule_name="Audit linkage test", severity=9, matched_events=[event_id], source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name)
     try:
         await persist_events([event])
         await save_alert(alert)
         linked = await events_for_alert(alert.alert_id)
         assert [item.event_id for item in linked] == [event_id]
+        stored = next(item for item in await list_alerts(rule_id="8601") if item.alert_id == alert.alert_id)
+        assert stored.rule_number == 8601 and stored.detected_tool == "vssadmin"
+        assert '"detected_tool":"vssadmin"' in stored.model_dump_json()
     finally:
         await remove_event_ids([event_id])
 

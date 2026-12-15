@@ -5,7 +5,7 @@ rules:
   id: f0197ce3-7104-45e4-863a-9b7d5fb81bca
   status: stable
   name: Web Application SQL Injection Attempt
-  description: Detects SQL injection payloads in web request URIs. A matching request returning HTTP 200 is raised to critical severity.
+  description: Detects common SQL injection signatures in web request URIs or request bodies when the sensor provides them. A matching request returning HTTP 200 is raised to critical severity.
   references:
   - https://github.com/SigmaHQ/sigma/blob/master/rules/web/web_sql_injection_in_access_logs.yml
   - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
@@ -13,9 +13,13 @@ rules:
   logsource: {category: webserver, product: any}
   detection:
     selection_category: {event.category: web}
-    selection_payload:
-      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version"]
-    condition: selection_category and selection_payload
+    selection_path:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "raise_error(", "exp(~(select", "extractvalue(", "updatexml("]
+    selection_body:
+      http.request_body|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "raise_error(", "exp(~(select", "extractvalue(", "updatexml("]
+    filter_other_web_payload:
+      http.path|contains: ["../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini", ";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    condition: selection_category and (selection_path or selection_body) and not filter_other_web_payload
   falsepositives: [Legitimate application searches containing SQL-like text.]
   level: high
   tags: [attack.initial_access, attack.t1190]
@@ -43,7 +47,9 @@ rules:
     selection_category: {event.category: web}
     selection_payload:
       http.path|contains: ["../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini"]
-    condition: selection_category and selection_payload
+    filter_other_web_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", ";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    condition: selection_category and selection_payload and not filter_other_web_payload
   falsepositives: [Authorized vulnerability scanning and application paths containing traversal strings.]
   level: high
   tags: [attack.initial_access, attack.t1190]
@@ -61,7 +67,7 @@ rules:
   id: 8f86d9fd-889e-4cbd-8eaf-55b8760cb656
   status: stable
   name: Web Command Injection and XSS Exploitation
-  description: Detects command injection and cross-site scripting payloads in web request URIs.
+  description: Detects command injection and cross-site scripting signatures in web request URIs or request bodies when the sensor provides them.
   references:
   - https://github.com/SigmaHQ/sigma/blob/master/rules/web/web_command_injection_in_access_logs.yml
   - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
@@ -69,9 +75,13 @@ rules:
   logsource: {category: webserver, product: any}
   detection:
     selection_category: {event.category: web}
-    selection_payload:
+    selection_path:
       http.path|contains: [";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
-    condition: selection_category and selection_payload
+    selection_body:
+      http.request_body|contains: [";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    filter_other_web_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini"]
+    condition: selection_category and (selection_path or selection_body) and not filter_other_web_payload
   falsepositives: [Authorized security testing and benign script examples in request data.]
   level: high
   tags: [attack.initial_access, attack.t1190]

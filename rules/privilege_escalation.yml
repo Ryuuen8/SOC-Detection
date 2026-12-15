@@ -1,0 +1,187 @@
+rules:
+- rule_id: '8001'
+  rule_number: 8001
+  title: Sudoers Modification or Unauthorized Sudo Escalation
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348001
+  status: stable
+  name: Sudoers Modification or Unauthorized Sudo Escalation
+  description: Detects changes to sudoers policy files and commands that use sudo to enter a privileged shell or modify sudoers policy.
+  references:
+  - https://attack.mitre.org/techniques/T1548/003/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_file: {event.category: file, file.path|contains: ['/etc/sudoers', '/etc/sudoers.d/']}
+    selection_visudo: {event.category: process, process.name|endswith: visudo}
+    selection_shell: {event.category: process, process.name|endswith: sudo, process.command_line|contains: ['sudo su', 'sudo -i', 'sudo /bin/bash', 'sudo /bin/sh', 'sudo bash', 'sudo sh']}
+    condition: selection_file or selection_visudo or selection_shell
+  falsepositives: [Authorized sudo administration and system configuration management.]
+  level: high
+  tags: [attack.privilege_escalation, attack.t1548.003]
+  severity: 11
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1548.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8002'
+  rule_number: 8002
+  title: SUID or SGID Discovery and Permission Abuse
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348002
+  status: stable
+  name: SUID or SGID Discovery and Permission Abuse
+  description: Detects chmod commands setting setuid or setgid bits and find commands searching for privileged binaries.
+  references:
+  - https://attack.mitre.org/techniques/T1548/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_chmod: {event.category: process, process.name|endswith: chmod, process.command_line|contains: ['u+s', 'g+s', ' 4755', ' 4777', ' 2755', ' 6755']}
+    selection_find: {event.category: process, process.name|endswith: find, process.command_line|contains: ['-perm -4000', '-perm /4000', '-perm -u=s', '-perm /u=s', '-perm -6000', '-perm /6000']}
+    condition: selection_chmod or selection_find
+  falsepositives: [Authorized system administration, software installation, or security auditing.]
+  level: high
+  tags: [attack.privilege_escalation, attack.t1548.001]
+  severity: 11
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1548.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8003'
+  rule_number: 8003
+  title: GTFOBins Shell Escape Through Sudo
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348003
+  status: stable
+  name: GTFOBins Shell Escape Through Sudo
+  description: Detects sudo commands using common GTFOBins patterns to escape into an interactive shell.
+  references:
+  - https://attack.mitre.org/techniques/T1548/003/
+  - https://attack.mitre.org/techniques/T1059/004/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_sudo: {process.command_line|contains: 'sudo '}
+    selection_escape:
+      process.command_line|contains:
+      - 'find . -exec /bin/sh'
+      - 'find . -exec /bin/bash'
+      - "vim -c ':!/bin/sh'"
+      - "vim -c ':!/bin/bash'"
+      - "awk 'BEGIN {system(\"/bin/sh\")}"
+      - "awk 'BEGIN {system(\"/bin/bash\")}"
+      - "python -c 'import os; os.system(\"/bin/sh\")'"
+      - "python3 -c 'import os; os.system(\"/bin/bash\")'"
+      - "perl -e 'exec \"/bin/sh\";'"
+      - 'env /bin/sh'
+      - 'env /bin/bash'
+      - 'tar -cf /dev/null /dev/null --checkpoint=1 --checkpoint-action=exec=/bin/sh'
+    condition: selection_category and selection_sudo and selection_escape
+  falsepositives: [Authorized privilege escalation testing or administration.]
+  level: high
+  tags: [attack.privilege_escalation, attack.t1548.003, attack.t1059.004]
+  severity: 11
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1548.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8004'
+  rule_number: 8004
+  title: Linux Capabilities Enumeration or Manipulation
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348004
+  status: stable
+  name: Linux Capabilities Enumeration or Manipulation
+  description: Detects setcap assigning powerful Linux capabilities or recursive getcap enumeration from the filesystem root.
+  references:
+  - https://attack.mitre.org/techniques/T1548/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_setcap: {event.category: process, process.name|endswith: setcap, process.command_line|contains: [cap_setuid, cap_setgid, cap_sys_admin, cap_dac_override, cap_net_raw]}
+    selection_getcap: {event.category: process, process.name|endswith: getcap, process.command_line|contains: '-r /'}
+    condition: selection_setcap or selection_getcap
+  falsepositives: [Legitimate capability configuration or inventory scans.]
+  level: high
+  tags: [attack.privilege_escalation, attack.t1548.001]
+  severity: 11
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1548.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8005'
+  rule_number: 8005
+  title: Container Escape Primitive Execution
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348005
+  status: stable
+  name: Container Escape Primitive Execution
+  description: Detects commands associated with entering the host namespaces, privileged container execution, or dangerous host mounts.
+  references:
+  - https://attack.mitre.org/techniques/T1611/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_escape:
+      process.command_line|contains:
+      - 'nsenter --target 1'
+      - 'nsenter -t 1'
+      - docker.sock
+      - --privileged
+      - '-v /:/'
+      - '-v /etc:/'
+      - '-v /root:/'
+      - 'mount -t cgroup'
+      - release_agent
+    condition: selection_category and selection_escape
+  falsepositives: [Authorized container administration, runtime troubleshooting, or security testing.]
+  level: critical
+  tags: [attack.privilege_escalation, attack.t1611]
+  severity: 15
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1611
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8006'
+  rule_number: 8006
+  title: Windows UAC Bypass or Potato Token Abuse
+  id: 82d2d2ad-3d87-48e5-a6a4-f547c3348006
+  status: stable
+  name: Windows UAC Bypass or Potato Token Abuse
+  description: Detects suspicious child shells spawned by auto-elevated Windows utilities and command lines associated with token impersonation tools.
+  references:
+  - https://attack.mitre.org/techniques/T1548/002/
+  - https://attack.mitre.org/techniques/T1134/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: windows}
+  detection:
+    selection_parent: {event.category: process, process.parent_name|endswith: [fodhelper.exe, eventvwr.exe, computerdefaults.exe, sdclt.exe]}
+    selection_child: {process.name|endswith: [cmd.exe, powershell.exe, pwsh.exe]}
+    selection_category: {event.category: process}
+    selection_abuse_command:
+      process.command_line|contains: [GodPotato, PrintSpoofer, JuicyPotato, SweetPotato, RoguePotato, SeImpersonatePrivilege, 'runas /user:Administrator']
+    condition: (selection_parent and selection_child) or (selection_category and selection_abuse_command)
+  falsepositives: [Legitimate UAC diagnostics or authorized privilege escalation testing.]
+  level: critical
+  tags: [attack.privilege_escalation, attack.t1548.002, attack.t1134.001]
+  severity: 15
+  mitre_tactic: Privilege Escalation
+  mitre_tactic_id: TA0004
+  mitre_technique: T1548.002
+  threshold: 1
+  cooldown: 60

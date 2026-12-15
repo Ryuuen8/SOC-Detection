@@ -1,0 +1,176 @@
+rules:
+- rule_id: '7001'
+  rule_number: 7001
+  title: Linux Cron Job Creation or Modification
+  id: f29b0f34-e2dc-4622-8e0c-418237f00101
+  status: stable
+  name: Linux Cron Job Creation or Modification
+  description: Detects crontab editing commands and writes to system or user cron directories.
+  references:
+  - https://attack.mitre.org/techniques/T1053/003/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_process: {event.category: process, process.name|endswith: crontab, process.command_line|contains: [' -e', ' -l', '/tmp/', '/dev/shm/', '-']}
+    selection_file: {event.category: file, file.path|contains: ['/etc/cron', '/var/spool/cron/']}
+    condition: selection_process or selection_file
+  falsepositives: [Legitimate cron administration or software installation.]
+  level: high
+  tags: [attack.persistence, attack.t1053.003]
+  severity: 11
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1053.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '7002'
+  rule_number: 7002
+  title: SSH Authorized Keys Modification
+  id: f29b0f34-e2dc-4622-8e0c-418237f00102
+  status: stable
+  name: SSH Authorized Keys Modification
+  description: Detects writes to SSH authorized keys files or shell commands that append or transfer authorized key content.
+  references:
+  - https://attack.mitre.org/techniques/T1098/004/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: file_event, product: linux}
+  detection:
+    selection_file: {event.category: file, file.path|endswith: ['/.ssh/authorized_keys', '/.ssh/authorized_keys2']}
+    selection_process: {event.category: process, process.command_line|contains: authorized_keys}
+    selection_writer: {process.command_line|contains: ['echo ', 'cat ', 'tee ', '>>', '>', 'curl ', 'wget ']}
+    condition: selection_file or (selection_process and selection_writer)
+  falsepositives: [Authorized SSH key administration or configuration management.]
+  level: high
+  tags: [attack.persistence, attack.t1098.004]
+  severity: 11
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1098.004
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '7003'
+  rule_number: 7003
+  title: Systemd Service Unit Creation or Enablement
+  id: f29b0f34-e2dc-4622-8e0c-418237f00103
+  status: stable
+  name: Systemd Service Unit Creation or Enablement
+  description: Detects new systemd service units and commands enabling services or reloading the systemd manager.
+  references:
+  - https://attack.mitre.org/techniques/T1543/002/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_file_category: {event.category: file}
+    selection_service_path: {file.path|contains: ['/etc/systemd/system/', '/usr/lib/systemd/system/', '~/.config/systemd/user/']}
+    selection_service_name: {file.name|endswith: .service}
+    selection_process: {event.category: process, process.name|endswith: systemctl, process.command_line|contains: [' enable ', ' daemon-reload']}
+    condition: (selection_file_category and selection_service_path and selection_service_name) or selection_process
+  falsepositives: [Legitimate service installation, upgrades, or system administration.]
+  level: high
+  tags: [attack.persistence, attack.t1543.002]
+  severity: 11
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1543.002
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '7004'
+  rule_number: 7004
+  title: Shell Profile or RC Backdoor Injection
+  id: f29b0f34-e2dc-4622-8e0c-418237f00104
+  status: stable
+  name: Shell Profile or RC Backdoor Injection
+  description: Detects modifications to Unix shell startup configuration files or commands appending content to them.
+  references:
+  - https://attack.mitre.org/techniques/T1546/004/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/file_event
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: file_event, product: linux}
+  detection:
+    selection_file: {event.category: file, file.name|in: [.bashrc, .bash_profile, .profile, .zshrc, profile]}
+    selection_process_category: {event.category: process}
+    selection_profile: {process.command_line|contains: [.bashrc, .bash_profile, .profile, .zshrc, /etc/profile]}
+    selection_writer: {process.command_line|contains: ['echo ', 'cat ', 'tee ', '>>']}
+    condition: selection_file or (selection_process_category and selection_profile and selection_writer)
+  falsepositives: [Legitimate shell configuration changes or software setup.]
+  level: medium
+  tags: [attack.persistence, attack.t1546.004]
+  severity: 7
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1546.004
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '7005'
+  rule_number: 7005
+  title: Windows Registry Run Key Persistence
+  id: f29b0f34-e2dc-4622-8e0c-418237f00105
+  status: stable
+  name: Windows Registry Run Key Persistence
+  description: Detects writes to common Windows Run and Winlogon autostart registry values.
+  references:
+  - https://attack.mitre.org/techniques/T1547/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/registry
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: registry_set, product: windows}
+  detection:
+    selection_reg_process: {process.name|endswith: reg.exe, process.command_line|contains: add}
+    selection_reg_path: {process.command_line|contains: ['\CurrentVersion\Run', '\CurrentVersion\RunOnce', '\Winlogon\Shell', '\Winlogon\Userinit']}
+    selection_event_code: {event.code: '13'}
+    selection_registry_path: {registry.target_object|contains: ['\CurrentVersion\Run', '\CurrentVersion\RunOnce', '\Winlogon\Shell', '\Winlogon\Userinit']}
+    condition: (selection_reg_process and selection_reg_path) or (selection_event_code and selection_registry_path)
+  falsepositives: [Legitimate software installers or administrators configuring startup applications.]
+  level: high
+  tags: [attack.persistence, attack.t1547.001]
+  severity: 11
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1547.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '7006'
+  rule_number: 7006
+  title: Local Backdoor Account or Windows Service Creation
+  id: f29b0f34-e2dc-4622-8e0c-418237f00106
+  status: stable
+  name: Local Backdoor Account or Windows Service Creation
+  description: Detects local account creation commands and Windows service creation or installation events.
+  references:
+  - https://attack.mitre.org/techniques/T1136/001/
+  - https://attack.mitre.org/techniques/T1543/003/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/builtin
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_event: {event.code|in: ['4720', '7045']}
+    selection_linux_user: {event.category: process, process.name|endswith: [useradd, adduser]}
+    selection_net_name: {event.category: process, process.name|endswith: [net.exe, net1.exe]}
+    selection_net_user: {process.command_line|contains: user}
+    selection_net_add: {process.command_line|contains: /add}
+    selection_sc_name: {event.category: process, process.name|endswith: sc.exe}
+    selection_sc_create: {process.command_line|contains: create}
+    condition: selection_event or selection_linux_user or (selection_net_name and selection_net_user and selection_net_add) or (selection_sc_name and selection_sc_create)
+  falsepositives: [Legitimate user provisioning, software installation, or service administration.]
+  level: high
+  tags: [attack.persistence, attack.t1136.001, attack.t1543.003]
+  severity: 11
+  mitre_tactic: Persistence
+  mitre_tactic_id: TA0003
+  mitre_technique: T1136.001
+  threshold: 1
+  cooldown: 60
+

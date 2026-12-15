@@ -1,0 +1,136 @@
+rules:
+- rule_id: '8601'
+  rule_number: 8601
+  title: Inhibit System Recovery by Deleting Backups or Shadow Copies
+  id: 1d5bc3c4-e60c-47e3-8258-15f5669a7ec2
+  status: stable
+  name: Inhibit System Recovery by Deleting Backups or Shadow Copies
+  description: Detects commands that delete volume shadow copies, backup catalogs, recovery configuration, or local Linux backups.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1490/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_windows_name:
+      process.name|endswith: [vssadmin.exe, wmic.exe, wbadmin.exe, bcdedit.exe, diskshadow.exe, powershell.exe, pwsh.exe]
+    selection_windows_command:
+      process.command_line|contains: ['delete shadows', 'shadowcopy delete', 'delete catalog', 'delete systemstatebackup', 'recoveryenabled no', 'bootstatuspolicy ignoreallfailures', Win32_ShadowCopy]
+    selection_linux_os: {host.os: linux}
+    selection_linux_command:
+      process.command_line|contains: ['rm -rf /var/backups', 'rm -rf /backup', 'timeshift --delete', 'zfs destroy', 'lvremove -f']
+    condition: selection_category and ((selection_windows_name and selection_windows_command) or (selection_linux_os and selection_linux_command))
+  falsepositives: [Authorized backup maintenance, disaster recovery testing, and system administration]
+  level: critical
+  tags: [attack.impact, attack.t1490]
+  severity: 15
+  mitre_tactic: Impact
+  mitre_tactic_id: TA0040
+  mitre_technique: T1490
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8602'
+  rule_number: 8602
+  title: Data Encrypted for Impact or Ransom Note Creation
+  id: 5489de07-cb86-4aa6-9ed3-dfe6e4a0a5fd
+  status: stable
+  name: Data Encrypted for Impact or Ransom Note Creation
+  description: Detects bulk encryption command lines targeting system data or the creation of common ransom note and encrypted file names.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/file_event
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1486/
+  logsource: {product: any}
+  detection:
+    selection_process_category: {event.category: process}
+    selection_encryptor_name:
+      process.name|endswith: [openssl, gpg, gpg2, age, 7z, 7za]
+    selection_encryptor_options:
+      process.command_line|contains: ['enc -aes', '-pass pass:', '--batch --yes -c', ' -p']
+    selection_target_paths:
+      process.command_line|contains: ['/var/www', '/home/', '/srv/', '/opt/', '/etc/', 'find ', 'xargs ']
+    selection_file_category: {event.category: file}
+    selection_ransom_names:
+      file.name|contains: [README_FOR_DECRYPT, HOW_TO_DECRYPT, DECRYPT_FILES, RANSOM_NOTE, RECOVER_FILES, RESTORE_FILES]
+    selection_encrypted_extensions:
+      file.name|endswith: [.locked, .encrypted, .crypted, .enc, .lockbit, .wncry]
+    selection_audit_path_category: {event.category: process}
+    condition: (selection_process_category and selection_encryptor_name and selection_encryptor_options and selection_target_paths) or (selection_file_category and (selection_ransom_names or selection_encrypted_extensions)) or (selection_audit_path_category and (selection_ransom_names or selection_encrypted_extensions))
+  falsepositives: [Authorized file encryption, archive creation, and incident response testing]
+  level: critical
+  tags: [attack.impact, attack.t1486]
+  severity: 15
+  mitre_tactic: Impact
+  mitre_tactic_id: TA0040
+  mitre_technique: T1486
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8603'
+  rule_number: 8603
+  title: Data Destruction and Disk or Partition Wiping
+  id: e75ac8bc-78f0-4718-b833-4a06a86e85c3
+  status: stable
+  name: Data Destruction and Disk or Partition Wiping
+  description: Detects disk and partition wiping utilities used with destructive targets or overwrite options.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1485/
+  - https://attack.mitre.org/techniques/T1561/001/
+  - https://attack.mitre.org/techniques/T1561/002/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_wiper_name:
+      process.name|endswith: [dd, shred, wipefs, mkfs, mkfs.ext4, mkfs.xfs, sdelete.exe, sdelete64.exe, cipher.exe]
+    selection_destructive_options:
+      process.command_line|contains: ['of=/dev/sd', 'of=/dev/nvme', 'of=/dev/vd', 'of=/dev/xvd', 'if=/dev/zero', 'if=/dev/urandom', '/w:', '-p 3', 'rm -rf / --no-preserve-root']
+    condition: selection_category and selection_wiper_name and selection_destructive_options
+  falsepositives: [Authorized disk sanitization, device provisioning, and filesystem maintenance]
+  level: critical
+  tags: [attack.impact, attack.t1485, attack.t1561.001, attack.t1561.002]
+  severity: 15
+  mitre_tactic: Impact
+  mitre_tactic_id: TA0040
+  mitre_technique: T1485
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8604'
+  rule_number: 8604
+  title: Critical Service Stop and Forced System Shutdown
+  id: 91172fa8-13a3-49b1-bb11-59919087b648
+  status: stable
+  name: Critical Service Stop and Forced System Shutdown
+  description: Detects attempts to stop critical data, web, database, container, or backup services, or force an immediate system shutdown or reboot.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1489/
+  - https://attack.mitre.org/techniques/T1529/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_service_stop:
+      process.command_line|contains: ['systemctl stop mysql', 'systemctl stop mariadb', 'systemctl stop postgresql', 'systemctl stop nginx', 'systemctl stop apache2', 'systemctl stop docker', 'net stop MSSQLSERVER', 'net stop MySQL', 'net stop Veeam', 'sc stop Veeam']
+    selection_shutdown_name:
+      process.name|endswith: [shutdown, shutdown.exe, reboot, halt, poweroff]
+    selection_shutdown_command:
+      process.command_line|contains: [now, '-h now', '-r now', '/s /t 0', '/r /t 0', /f]
+    condition: selection_category and (selection_service_stop or (selection_shutdown_name and selection_shutdown_command))
+  falsepositives: [Authorized service maintenance, scheduled reboots, and system administration]
+  level: high
+  tags: [attack.impact, attack.t1489, attack.t1529]
+  severity: 11
+  mitre_tactic: Impact
+  mitre_tactic_id: TA0040
+  mitre_technique: T1489
+  threshold: 1
+  cooldown: 60

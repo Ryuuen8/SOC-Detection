@@ -2,6 +2,10 @@ __pycache__/
 *.py[cod]
 .venv/
 .env
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+lab/secrets/tunnel.htpasswd
 .pytest_cache/
 .ruff_cache/
 *.db

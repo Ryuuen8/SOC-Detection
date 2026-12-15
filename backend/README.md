@@ -23,6 +23,18 @@ docker compose exec app python -m app.cli create-key --agent-id soc-admin --sour
 
 The raw token is displayed once. Use it as `X-API-Key`. Keys are stored in PostgreSQL as SHA-256 hashes with agent metadata.
 
+## Optional Keycloak RBAC
+
+API-key-only mode remains the default. To enable the local Keycloak profile:
+
+1. Set a unique `KEYCLOAK_ADMIN_PASSWORD` and `OIDC_ENABLED=true` in the root `.env`.
+2. Copy `frontend/.env.example` to `frontend/.env.local`.
+3. Start the profile with `docker compose --profile sso up -d`.
+4. Open `http://localhost:8080`, create a user in the imported `soc` realm, and assign `soc-analyst`, `soc-operator`, or `soc-admin`.
+5. Start the frontend and sign in from the Credentials dialog.
+
+Keycloak is bound to localhost and runs in development mode in this profile. Use HTTPS, production Keycloak configuration, and a persistent external Keycloak database for shared deployments. See [the authentication decision](../docs/authentication-decision.md) for issuer/audience settings and role scopes.
+
 ## Local development
 
 Start Redis and PostgreSQL, set `REDIS_URL`, `DATABASE_URL`, and (optionally) `RULES_DIR`, install requirements, then run from this directory:

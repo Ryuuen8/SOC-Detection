@@ -29,8 +29,10 @@ _FIREWALL_PROTO = re.compile(r"\bPROTO=(?P<value>TCP|UDP|ICMP)\b", re.I)
 _FIREWALL_FLAGS = re.compile(r"\bFLAGS?=(?P<value>[A-Z0-9x, +]*)", re.I)
 _ACCESS = re.compile(r'(?P<ip>[\da-fA-F:.]+) .*?"(?P<method>GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH) (?P<path>[^ ]+) [^"]+" (?P<status>\d{3})', re.I)
 _RECON_COMMANDS = re.compile(r"(?i)(?:^|[ /])(?P<name>whoami|id|uname|cat|ip|ss|netstat|arp|nltest|net|bloodhound)(?:\s|$)")
-_AUDITD_EXEC = re.compile(r"(?:^|\s)(?:type=EXECVE|COMMAND=|SYSCALL=execve)", re.I)
-_DNS_QUERY = re.compile(r"(?:(?:client|from)\s+)?(?P<ip>(?:\d{1,3}\.){3}\d{1,3})(?:#\d+)?[^\n]*?query(?:\[[A-Z0-9]+\])?:?\s*(?P<name>[\w.-]+)(?:\s+IN\s+)?(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)?", re.I)
+_AUDITD_EXEC = re.compile(r"(?:^|\s)(?:type=EXECVE|COMMAND=|SYSCALL=execve|type=SYSCALL\b.*\bsyscall=(?:execve|59|221)\b)", re.I)
+_SUDO_COMMAND = re.compile(r"\bCOMMAND=(?P<command>[^;\n]+)", re.I)
+_SUDO_USER = re.compile(r"(?:^|\s)sudo:\s*(?P<user>[\w.@\\-]+)\s*:", re.I)
+_DNS_QUERY = re.compile(r"(?:(?:client|from)\s+)?(?P<ip>(?:\d{1,3}\.){3}\d{1,3})(?:#\d+)?[^\n]*?query(?:\[(?P<bracket_type>[A-Z0-9]+)\])?:?\s*(?P<name>[\w.-]+)(?:\s+IN\s+)?(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)?", re.I)
 _DNSMASQ_QUERY = re.compile(r"query\[(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)\]\s+(?P<name>[\w.-]+)\s+from\s+(?P<ip>(?:\d{1,3}\.){3}\d{1,3})", re.I)
 _UNBOUND_QUERY = re.compile(r"\b(?P<ip>(?:\d{1,3}\.){3}\d{1,3})\s+(?P<name>[\w.-]+)\.?\s+(?P<type>AXFR|A|AAAA|TXT|MX|NS|PTR|SRV)\s+IN\b", re.I)
 # CoreDNS log plugin: "127.0.0.1:54259 - 32414 \"A IN example.org. udp 41 false 512\" NOERROR qr,aa,rd 116 0.000144s"
@@ -145,6 +147,32 @@ def _decode_audit_file(raw: str) -> SecurityEvent | None:
     )
 
 
+def _decode_sudo(raw: str) -> SecurityEvent | None:
+    if not re.search(r"\bsudo(?:\[\d+\])?:", raw, re.I):
+        return None
+    user_match = _SUDO_USER.search(raw)
+    pam_user = re.search(r"\buser=(?P<user>[\w.@\\-]+)", raw, re.I)
+    user = user_match.group("user") if user_match else pam_user.group("user") if pam_user else None
+    command_match = _SUDO_COMMAND.search(raw)
+    failed = bool(re.search(r"authentication failure|not in sudoers|user NOT in sudoers", raw, re.I))
+    if command_match:
+        command = command_match.group("command").strip()
+        return SecurityEvent(
+            host={"name": re.search(r"^(?:<\d+>)?(?:[A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+)?(?P<host>[\w.-]+)\s+", raw).group("host") if re.search(r"^(?:<\d+>)?(?:[A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+)?(?P<host>[\w.-]+)\s+", raw) else None},
+            user={"name": user},
+            process={"name": "sudo", "executable": "/usr/bin/sudo", "command_line": f"sudo {command}"},
+            **{"event.category": "process", "event.outcome": "failure" if failed else "success", "event.action": "sudo_command"},
+            raw_log=raw,
+        )
+    if failed:
+        return SecurityEvent(
+            user={"name": user},
+            **{"event.category": "authentication", "event.outcome": "failure", "event.action": "sudo_authentication_failure"},
+            raw_log=raw,
+        )
+    return None
+
+
 def _dt(value: Any) -> datetime:
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value / 1000 if value > 10_000_000_000 else value, timezone.utc)
@@ -164,7 +192,8 @@ def decode_windows_vector_event(data: dict[str, Any], raw: str) -> SecurityEvent
     # Vector can emit the native fields at top level or under event_data.
     host_obj = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
     native_code = str(data.get("EventID", data.get("event_id", data.get("event.code", ""))))
-    windows_signal = isinstance(event_data, dict) or bool(channel) or str(host_obj.get("os", data.get("host.os", ""))).lower() == "windows" or native_code == "4104"
+    sysmon_signature = native_code in {"1", "3", "11", "22"} and any(key in data for key in {"Image", "DestinationIp", "TargetFilename", "QueryName"})
+    windows_signal = isinstance(event_data, dict) or bool(channel) or str(host_obj.get("os", data.get("host.os", ""))).lower() == "windows" or native_code == "4104" or sysmon_signature
     if not windows_signal:
         return None
     values = dict(event_data) if isinstance(event_data, dict) else {}
@@ -203,12 +232,43 @@ def decode_windows_vector_event(data: dict[str, Any], raw: str) -> SecurityEvent
         process.setdefault("command_line", values.get("ScriptBlockText"))
         values["process"] = process
         values["event.category"] = "process"
-    elif code == "5140":
+    elif code in {"5140", "5145"}:
         values["event.category"] = "network"
         values["event.action"] = "smb_share_access"
+    elif code == "3":
+        values["event.category"] = "network"
+        values["event.action"] = "network_connection"
+        if values.get("source.ip") in (None, ""):
+            values["source.ip"] = values.get("SourceIp")
+        if values.get("destination.ip") in (None, ""):
+            values["destination.ip"] = values.get("DestinationIp")
+        if values.get("destination.port") in (None, ""):
+            values["destination.port"] = values.get("DestinationPort")
+        if values.get("network.protocol") in (None, ""):
+            values["network.protocol"] = values.get("Protocol")
+    elif code == "22":
+        values["event.category"] = "dns"
+        values["event.action"] = "dns_query"
+        if values.get("dns.query_name") in (None, ""):
+            values["dns.query_name"] = values.get("QueryName")
+        if values.get("dns.query_type") in (None, ""):
+            values["dns.query_type"] = values.get("QueryType")
+        if values.get("dns.response_code") in (None, ""):
+            values["dns.response_code"] = values.get("QueryStatus")
     elif code in {"4624", "4625", "4768", "4769"}:
         values["event.category"] = "authentication"
+    elif code in {"1102", "104"}:
+        values["event.category"] = "process" if code == "1102" else "system"
+    elif code == "4672":
+        values["event.category"] = "authentication"
     elif code in {"1", "10", "4688"}:
+        values["event.category"] = "process"
+    elif code == "11":
+        values["event.category"] = "file"
+    elif code == "13":
+        values["event.category"] = "registry"
+        values["registry"] = {"target_object": values.get("TargetObject"), "details": values.get("Details")}
+    elif code in {"4698", "4720", "7045"}:
         values["event.category"] = "process"
     if "winlog" not in values:
         values["winlog"] = {
@@ -225,7 +285,19 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
     # Windows event payloads commonly put EventID in nested System XML-derived data.
     if code in {"4625", "4624"}:
         failure = code == "4625"
-        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer", data.get("host", {}).get("name") if isinstance(data.get("host"), dict) else None)), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress", data.get("SourceNetworkAddress")))}, user={"name": data.get("user.name", data.get("TargetUserName", data.get("AccountName")))}, **{"event.category": "authentication", "event.outcome": "failure" if failure else "success", "event.code": code, "event.action": "logon_failure" if failure else "logon_success"}, logon_type=str(data.get("LogonType", data.get("logon_type", ""))) or None, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
+        package = data.get("AuthenticationPackageName", data.get("authentication_package", data.get("PackageName")))
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer", data.get("host", {}).get("name") if isinstance(data.get("host"), dict) else None)), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress", data.get("SourceNetworkAddress")))}, user={"name": data.get("user.name", data.get("TargetUserName", data.get("AccountName")))}, **{"event.category": "authentication", "event.outcome": data.get("event.outcome", "failure" if failure else "success"), "event.code": code, "event.action": "logon_failure" if failure else "logon_success"}, logon_type=str(data.get("LogonType", data.get("logon_type", ""))) or None, labels={"authentication_package": package}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
+    if code == "4672":
+        raw_privileges = data.get("PrivilegeList", data.get("privileges", []))
+        privileges = raw_privileges if isinstance(raw_privileges, list) else re.findall(r"Se[A-Za-z0-9]+Privilege", str(raw_privileges))
+        nested_host = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
+        nested_user = data.get("user", {}) if isinstance(data.get("user"), dict) else {}
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", nested_host.get("name", data.get("Computer"))), "os": "windows"}, user={"name": data.get("user.name", nested_user.get("name", data.get("SubjectUserName", data.get("TargetUserName"))))}, **{"event.category": "authentication", "event.outcome": "success", "event.code": code, "event.action": "special_privileges_assigned"}, winlog={"channel": data.get("channel", data.get("winlog.channel")), "privileges": privileges}, raw_log=data.get("raw_log", raw))
+    if code in {"1102", "104"}:
+        nested_host = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
+        nested_user = data.get("user", {}) if isinstance(data.get("user"), dict) else {}
+        category = "process" if code == "1102" else "system"
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", nested_host.get("name", data.get("Computer"))), "os": "windows"}, user={"name": data.get("user.name", nested_user.get("name", data.get("SubjectUserName", data.get("User", data.get("TargetUserName")))))}, **{"event.category": category, "event.outcome": "success", "event.code": code, "event.action": "security_log_cleared" if code == "1102" else "system_log_cleared"}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
     if code in {"4768", "4769"}:
         source_ip = data.get("source.ip", data.get("IpAddress", data.get("ClientAddress")))
         source_labels = dict(data.get("labels", {})) if isinstance(data.get("labels"), dict) else {}
@@ -236,11 +308,22 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
         nested_host = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
         nested_user = data.get("user", {}) if isinstance(data.get("user"), dict) else {}
         return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", nested_host.get("name", data.get("Computer"))), "os": "windows"}, source={"ip": source_ip}, user={"name": data.get("user.name", nested_user.get("name", data.get("TargetUserName", data.get("AccountName"))))}, **{"event.category": "authentication", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "kerberos_tgs_request" if code == "4769" else "kerberos_asrep_request"}, winlog={"channel": data.get("channel", data.get("winlog.channel")), "ticket_encryption_type": str(data.get("TicketEncryptionType", data.get("ticket_encryption_type", source_labels.get("ticket_encryption_type", "")))), "service_name": data.get("ServiceName", data.get("service_name", source_labels.get("service_name", "")))}, labels={"ticket_encryption_type": str(data.get("TicketEncryptionType", data.get("ticket_encryption_type", source_labels.get("ticket_encryption_type", "")))), "pre_auth_type": str(data.get("PreAuthType", data.get("pre_auth_type", source_labels.get("pre_auth_type", "")))), "service_name": data.get("ServiceName", data.get("service_name", source_labels.get("service_name", "")))}, raw_log=data.get("raw_log", raw))
-    if code == "5140":
-        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress", data.get("SourceAddress")))}, user={"name": data.get("user.name", data.get("SubjectUserName", data.get("AccountName")))}, **{"event.category": "network", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "smb_share_access"}, winlog={"channel": data.get("channel", data.get("winlog.channel")), "share_name": data.get("ShareName", data.get("share_name"))}, labels={"share_name": data.get("ShareName", data.get("share_name"))}, raw_log=data.get("raw_log", raw))
+    if code in {"5140", "5145"}:
+        share = data.get("ShareName", data.get("share_name", data.get("ShareLocalPath")))
+        target = data.get("RelativeTargetName", data.get("TargetName", data.get("file.path")))
+        nested_user = data.get("user", {}) if isinstance(data.get("user"), dict) else {}
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress", data.get("SourceAddress", data.get("SourceNetworkAddress"))))}, user={"name": data.get("user.name", data.get("SubjectUserName", data.get("AccountName", nested_user.get("name"))))}, file={"path": data.get("file.path", target or share), "name": str(target or share).replace("\\", "/").rsplit("/", 1)[-1] if target or share else None}, **{"event.category": "network", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "smb_share_access"}, winlog={"channel": data.get("channel", data.get("winlog.channel")), "share_name": share}, labels={"share_name": share, "share_target": target}, raw_log=data.get("raw_log", raw))
     if code in {"1", "10"} and (data.get("Image") or data.get("TargetImage") or data.get("CommandLine")):
         target = data.get("TargetImage") or data.get("Image")
-        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress"))}, user={"name": data.get("user.name", data.get("User", data.get("SubjectUserName")))}, process={"name": str(target).replace("\\", "/").rsplit("/", 1)[-1], "executable": data.get("Image") or target, "command_line": data.get("CommandLine"), "target_name": data.get("TargetImage"), "target_image": data.get("TargetImage"), "access_mask": data.get("GrantedAccess"), "granted_access": data.get("GrantedAccess"), "parent_name": data.get("ParentImage"), "object_name": data.get("TargetObject")}, **{"event.category": "process", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "process_access" if code == "10" else "process_creation"}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
+        source_image = data.get("SourceImage") or data.get("Image") or target
+        source_name = str(source_image).replace("\\", "/").rsplit("/", 1)[-1]
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, source={"ip": data.get("source.ip", data.get("IpAddress"))}, user={"name": data.get("user.name", data.get("User", data.get("SubjectUserName")))}, process={"name": source_name, "executable": source_image, "command_line": data.get("CommandLine"), "target_name": data.get("TargetImage"), "target_image": data.get("TargetImage"), "access_mask": data.get("GrantedAccess"), "granted_access": data.get("GrantedAccess"), "parent_name": data.get("ParentImage"), "object_name": data.get("TargetObject")}, **{"event.category": "process", "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": "process_access" if code == "10" else "process_creation"}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
+    if code in {"11", "13", "4698", "4720", "7045"}:
+        category = "file" if code == "11" else "registry" if code == "13" else "process"
+        target_object = data.get("TargetObject", data.get("registry.target_object"))
+        details = data.get("Details", data.get("registry.details"))
+        path = data.get("TargetFilename", data.get("file.path")) if code == "11" else None
+        return SecurityEvent(timestamp=_dt(data.get("timestamp", data.get("TimeCreated"))), host={"name": data.get("host.name", data.get("Computer")), "os": "windows"}, user={"name": data.get("user.name", data.get("TargetUserName", data.get("SubjectUserName", data.get("AccountName"))))}, file={"path": path, "name": str(path).replace("\\", "/").rsplit("/", 1)[-1] if path else None}, registry={"target_object": target_object, "details": details}, process={"name": data.get("process.name", data.get("Image", data.get("ServiceName"))), "executable": data.get("Image"), "command_line": data.get("CommandLine"), "object_name": target_object}, **{"event.category": category, "event.outcome": data.get("event.outcome", "success"), "event.code": code, "event.action": {"11": "file_creation", "13": "registry_value_set", "4698": "scheduled_task_created", "4720": "user_account_created", "7045": "service_installed"}[code]}, winlog={"channel": data.get("channel", data.get("winlog.channel"))}, raw_log=data.get("raw_log", raw))
     event = data.get("event", {}) if isinstance(data.get("event"), dict) else {}
     host = data.get("host", {}) if isinstance(data.get("host"), dict) else {}
     source = data.get("source", {}) if isinstance(data.get("source"), dict) else {}
@@ -288,7 +371,8 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
     except (TypeError, ValueError): status_code = None
     try: port = int(data.get("destination.port", dest.get("port", data.get("dst_port", data.get("dport"))))) if data.get("destination.port", dest.get("port", data.get("dst_port", data.get("dport")))) not in (None, "") else None
     except (TypeError, ValueError): port = None
-    process_name = data.get("process.name", process.get("name", data.get("Image", data.get("ProcessName"))))
+    original_process_name = data.get("process.name", process.get("name", data.get("Image", data.get("ProcessName"))))
+    process_name = original_process_name
     if process_name and ("/" in str(process_name) or "\\" in str(process_name)):
         process_name = re.split(r"[/\\]", str(process_name))[-1]
     normalized = SecurityEvent(
@@ -305,9 +389,10 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
         },
         http={"method": http_method, "path": http_path, "status_code": status_code, "user_agent": data.get("http.user_agent", http.get("user_agent", data.get("user_agent"))), "request_body": data.get("http.request_body", http.get("request_body", request.get("body", data.get("request_body"))))},
         file={"path": file_path, "name": data.get("file.name", file_data.get("name", file_name)), "extension": data.get("file.extension", file_data.get("extension", ("." + file_name.rsplit(".", 1)[-1] if file_name and "." in file_name else None)))},
+        registry={"target_object": data.get("registry.target_object", (data.get("registry", {}) if isinstance(data.get("registry"), dict) else {}).get("target_object", data.get("TargetObject"))), "details": data.get("registry.details", (data.get("registry", {}) if isinstance(data.get("registry"), dict) else {}).get("details", data.get("Details")))},
         process={
             "name": process_name,
-            "executable": data.get("process.executable", process.get("executable", data.get("Image", data.get("exe")))),
+            "executable": data.get("process.executable", process.get("executable", data.get("Image", data.get("exe", original_process_name if original_process_name and ("/" in str(original_process_name) or "\\" in str(original_process_name)) else None)))),
             "command_line": process_command,
             "target_name": data.get("process.target_name", process.get("target_name", data.get("TargetImage"))),
             "access_mask": data.get("process.access_mask", process.get("access_mask", process.get("granted_access", data.get("GrantedAccess")))),
@@ -317,8 +402,8 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
             "target_image": data.get("process.target_image", process.get("target_image", data.get("TargetImage"))),
             "granted_access": data.get("process.granted_access", process.get("granted_access", data.get("GrantedAccess"))),
         },
-        winlog={"channel": data.get("winlog.channel", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("channel", data.get("channel"))), "ticket_encryption_type": data.get("winlog.ticket_encryption_type", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("ticket_encryption_type", data.get("TicketEncryptionType", data.get("ticket_encryption_type")))), "service_name": data.get("winlog.service_name", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("service_name", data.get("ServiceName", data.get("service_name")))), "share_name": data.get("winlog.share_name", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("share_name", data.get("ShareName", data.get("share_name"))))},
-        user={"name": data.get("user.name", user.get("name", data.get("username", data.get("user_name", data.get("User")))))},
+        winlog={"channel": data.get("winlog.channel", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("channel", data.get("channel"))), "ticket_encryption_type": data.get("winlog.ticket_encryption_type", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("ticket_encryption_type", data.get("TicketEncryptionType", data.get("ticket_encryption_type")))), "service_name": data.get("winlog.service_name", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("service_name", data.get("ServiceName", data.get("service_name")))), "share_name": data.get("winlog.share_name", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("share_name", data.get("ShareName", data.get("share_name")))), "privileges": data.get("winlog.privileges", (data.get("winlog", {}) if isinstance(data.get("winlog"), dict) else {}).get("privileges", data.get("PrivilegeList", [])))},
+        user={"name": data.get("user.name", user.get("name", data.get("username", data.get("user_name", data.get("User", data.get("SubjectUserName"))))))},
         **{"event.category": category, "event.outcome": event_outcome, "event.action": action_value, "event.code": code or None},
         raw_log=data.get("raw_log", raw),
         labels=data.get("labels", {}),
@@ -364,7 +449,7 @@ def decode_event(payload: str | bytes | dict[str, Any]) -> SecurityEvent:
     if dns_match:
         group = dns_match.groupdict()
         response = next((code for code in ("NXDOMAIN", "NOERROR", "REFUSED") if re.search(rf"\b{code}\b", raw, re.I)), None)
-        return SecurityEvent(source={"ip": group.get("ip")}, dns={"query_name": group.get("name"), "query_type": group.get("type"), "response_code": response}, network={"protocol": "udp"}, **{"event.category": "dns", "event.outcome": "failure" if response in {"NXDOMAIN", "REFUSED"} else "unknown", "event.action": "dns_query"}, raw_log=raw)
+        return SecurityEvent(source={"ip": group.get("ip")}, dns={"query_name": group.get("name"), "query_type": group.get("type") or group.get("bracket_type"), "response_code": response}, network={"protocol": "udp"}, **{"event.category": "dns", "event.outcome": "failure" if response in {"NXDOMAIN", "REFUSED"} else "unknown", "event.action": "dns_query"}, raw_log=raw)
     core_dns = _CORE_DNS_QUERY.search(raw)
     if core_dns:
         group = core_dns.groupdict()
@@ -375,6 +460,9 @@ def decode_event(payload: str | bytes | dict[str, Any]) -> SecurityEvent:
         g = access.groupdict()
         ua = re.search(r'"(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH) [^ ]+ [^"]+" \d{3} \S+ "[^"]*" "(?P<ua>[^"]*)"', raw, re.I)
         return SecurityEvent(source={"ip": g["ip"]}, http={"method": g["method"].upper(), "path": g["path"], "status_code": int(g["status"]), "user_agent": ua.group("ua") if ua else None}, **{"event.category": "web", "event.outcome": "failure" if g["status"] in {"401", "403", "404"} else "unknown"}, raw_log=raw)
+    sudo = _decode_sudo(raw)
+    if sudo:
+        return sudo
     audit_process = _decode_audit_process(raw)
     if audit_process:
         return audit_process

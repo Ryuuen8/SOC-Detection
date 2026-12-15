@@ -1,0 +1,220 @@
+rules:
+- rule_id: '6001'
+  rule_number: 6001
+  title: Linux Interactive Reverse Shell Execution
+  id: d5a24a61-f5b2-4b03-88e8-a468326fbebd
+  status: stable
+  name: Linux Interactive Reverse Shell Execution
+  description: Detects process command lines associated with interactive reverse shells and socket-backed command interpreters.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1059/004/
+  - https://attack.mitre.org/techniques/T1059/006/
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_reverse_shell:
+      process.command_line|contains:
+      - /dev/tcp/
+      - /dev/udp/
+      - 'nc -e '
+      - 'ncat -e '
+      - 'netcat -e '
+      - 'mkfifo /tmp/'
+      - 'mkfifo /dev/shm/'
+      - "python -c 'import socket"
+      - "python3 -c 'import socket"
+      - 'python3 -c "import socket'
+      - "perl -e 'use socket"
+      - "php -r '$sock=fsockopen"
+      - 'socat exec:'
+      - 'ruby -rsocket'
+    condition: selection_category and selection_reverse_shell
+  falsepositives:
+  - Authorized penetration tests, network troubleshooting, or administration scripts.
+  level: critical
+  tags: [attack.execution, attack.t1059.004, attack.t1059.006]
+  severity: 15
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1059.004
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '6002'
+  rule_number: 6002
+  title: Remote Script Download and In-Memory Execution Cradle
+  id: 744eed2a-173c-4cfe-a02c-321441803387
+  status: stable
+  name: Remote Script Download and In-Memory Execution Cradle
+  description: Detects common remote script download and direct shell execution pipelines or PowerShell download-and-evaluate patterns.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1059/004/
+  - https://attack.mitre.org/techniques/T1105/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_download_tool:
+      process.command_line|contains: ['curl ', 'wget ']
+    selection_shell_pipe:
+      process.command_line|contains: ['| bash', '| sh', '|bash', '|sh', '| python', '| perl']
+    selection_powershell_cradle:
+      process.command_line|contains: [invoke-expression, 'iex(', 'iex (', 'downloadstring(', 'downloadfile(', net.webclient, invoke-webrequest, start-bitstransfer]
+    condition: selection_category and ((selection_download_tool and selection_shell_pipe) or selection_powershell_cradle)
+  falsepositives:
+  - Software deployment, package installation, or administrative bootstrap scripts.
+  level: high
+  tags: [attack.execution, attack.t1059.004, attack.t1105]
+  severity: 11
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1105
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '6003'
+  rule_number: 6003
+  title: Encoded or Obfuscated PowerShell and Base64 Shell Execution
+  id: 4f40c623-d922-4861-8a44-1007d1b0f34d
+  status: stable
+  name: Encoded or Obfuscated PowerShell and Base64 Shell Execution
+  description: Detects encoded PowerShell command arguments and base64-decoded content piped into a shell.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1059/001/
+  - https://attack.mitre.org/techniques/T1027/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_powershell:
+      process.name|contains: [powershell, pwsh]
+    selection_encoded_switch:
+      process.command_line|contains: [' -enc ', ' -encodedcommand ', ' -e ', frombase64string]
+    selection_base64_decode:
+      process.command_line|contains: 'base64 -d'
+    selection_shell_pipe:
+      process.command_line|contains: ['| bash', '| sh', '|bash', '|sh']
+    condition: selection_category and ((selection_powershell and selection_encoded_switch) or (selection_base64_decode and selection_shell_pipe))
+  falsepositives:
+  - Authorized scripts that transport encoded configuration or data.
+  level: high
+  tags: [attack.execution, attack.t1059.001, attack.t1027]
+  severity: 11
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1059.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '6004'
+  rule_number: 6004
+  title: Web Server Spawning Shell or Reconnaissance Process
+  id: 24731749-21ba-4cec-b6e0-da977569c83c
+  status: stable
+  name: Web Server Spawning Shell or Reconnaissance Process
+  description: Detects a web server or web application worker spawning an interactive shell or common reconnaissance utility.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1505/003/
+  - https://attack.mitre.org/techniques/T1059/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_parent:
+      process.parent_name|contains: [nginx, apache2, httpd, php-fpm, w3wp.exe, tomcat, java, uvicorn, gunicorn]
+    selection_service_user:
+      user.name|in: [www-data, apache, nginx, iis apppool]
+    selection_suspicious_child:
+      process.name|contains: ['/bin/sh', '/bin/bash', '/bin/dash', cmd.exe, powershell.exe, pwsh.exe, whoami, id, uname, nc, ncat, python, perl, curl, wget]
+    # Linux normalizers store executable basenames, so match the basename form
+    # of these shell paths without treating every name containing "sh" as a shell.
+    selection_shell_basename:
+      process.name|re: '(?i)^(?:sh|bash|dash)$'
+    selection_category: {event.category: process}
+    condition: selection_category and (selection_parent or selection_service_user) and (selection_suspicious_child or selection_shell_basename)
+  falsepositives:
+  - Web application deployment, diagnostics, or authorized incident response activity.
+  level: critical
+  tags: [attack.execution, attack.t1505.003, attack.t1059]
+  severity: 15
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1505.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '6005'
+  rule_number: 6005
+  title: Windows Living-off-the-Land Proxy Execution
+  id: 3330dcd5-7151-4e41-82e8-bf4a3b4c798a
+  status: stable
+  name: Windows Living-off-the-Land Proxy Execution
+  description: Detects selected Windows proxy execution utilities used with remote content, script protocols, or suspicious proxy execution arguments.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1218/005/
+  - https://attack.mitre.org/techniques/T1218/010/
+  - https://attack.mitre.org/techniques/T1218/011/
+  - https://attack.mitre.org/techniques/T1047/
+  logsource: {category: process_creation, product: windows}
+  detection:
+    selection_category: {event.category: process}
+    selection_lolbin:
+      process.name|endswith: [mshta.exe, regsvr32.exe, rundll32.exe, certutil.exe, wmic.exe]
+    selection_proxy_argument:
+      process.command_line|contains: ['http://', 'https://', 'javascript:', 'vbscript:', scrobj.dll, -urlcache, -split, comsvcs.dll, 'process call create']
+    condition: selection_category and selection_lolbin and selection_proxy_argument
+  falsepositives:
+  - Authorized software installation, certificate maintenance, or system administration.
+  level: high
+  tags: [attack.execution, attack.t1218.005, attack.t1218.010, attack.t1218.011, attack.t1047]
+  severity: 11
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1218.011
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '6006'
+  rule_number: 6006
+  title: Immediate Scheduled Task or At Command Execution
+  id: e202af68-65ba-46d5-889b-9470f729e1a8
+  status: stable
+  name: Immediate Scheduled Task or At Command Execution
+  description: Detects Windows scheduled task creation and immediate one-off at job scheduling.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset/tree/master/rules
+  - https://attack.mitre.org/techniques/T1053/005/
+  - https://attack.mitre.org/techniques/T1053/002/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_schtasks:
+      process.name|endswith: schtasks.exe
+    selection_create:
+      process.command_line|contains: /create
+    selection_at:
+      process.name|endswith: [at, atd]
+    selection_immediate:
+      process.command_line|contains: ['now', '+']
+    condition: selection_category and ((selection_schtasks and selection_create) or (selection_at and selection_immediate))
+  falsepositives:
+  - Authorized administrators creating one-off maintenance tasks.
+  level: medium
+  tags: [attack.execution, attack.t1053.005, attack.t1053.002]
+  severity: 7
+  mitre_tactic: Execution
+  mitre_tactic_id: TA0002
+  mitre_technique: T1053.005
+  threshold: 1
+  cooldown: 60

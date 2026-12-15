@@ -61,7 +61,7 @@ async def test_linux_vector_payload_ingestion_and_rule_firing(redis_store):
         engine = Correlator(redis_store, load_rules(RULES_DIR))
         alerts = [alert for event in decoded for alert in await engine.evaluate(event)]
         fired = {alert.rule_id for alert in alerts}
-        assert {"5001", "1005", "2002", "4001"} <= fired
+        assert {"5001", "3003", "2002", "4001"} <= fired
     finally:
         app.dependency_overrides.pop(enforce_ingest_rate_limit, None)
         if previous is None:

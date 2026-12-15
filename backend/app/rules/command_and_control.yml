@@ -1,0 +1,122 @@
+rules:
+- rule_id: '8401'
+  rule_number: 8401
+  title: Protocol Tunneling and Reverse Proxy Tool Execution
+  id: 73695a4a-9b23-41d2-b2b8-32ce8798c06b
+  status: stable
+  name: Protocol Tunneling and Reverse Proxy Tool Execution
+  description: Detects common tunneling and reverse proxy utilities or command lines used to establish forwarded or proxied connections.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1572/
+  - https://attack.mitre.org/techniques/T1090/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_tool_name:
+      process.name|endswith: [chisel, chisel.exe, ngrok, ngrok.exe, cloudflared, cloudflared.exe, frpc, frpc.exe, frps, ligolo-ng, agent.exe, bore, bore.exe]
+    selection_tunnel_command:
+      process.command_line|contains: ['chisel client', 'chisel server', 'ngrok tcp', 'ngrok http', 'cloudflared tunnel --url', 'socat tcp-connect:', 'ssh -R ', 'plink.exe -R ']
+    condition: selection_category and (selection_tool_name or selection_tunnel_command)
+  falsepositives: [Authorized tunnels, developer tools, and remote access services]
+  level: high
+  tags: [attack.command-and-control, attack.t1572, attack.t1090]
+  severity: 11
+  mitre_tactic: Command and Control
+  mitre_tactic_id: TA0011
+  mitre_technique: T1572
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8402'
+  rule_number: 8402
+  title: DNS Tunneling and Tunnel Domain Resolution
+  id: 01db5a37-3f43-4691-9225-1870a0e6fc10
+  status: stable
+  name: DNS Tunneling and Tunnel Domain Resolution
+  description: Detects queries to known tunnel service domains; long encoded-label DNS bursts are owned by Rule 8504.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/dns_query
+  - https://github.com/SigmaHQ/sigma
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1071/004/
+  - https://attack.mitre.org/techniques/T1572/
+  logsource: {category: dns_query, product: any}
+  detection:
+    selection_category: {event.category: dns}
+    selection_tunnel_domains:
+      dns.query_name|contains: ['.ngrok.io', '.ngrok-free.app', '.trycloudflare.com', '.serveo.net', '.localhost.run', '.devtunnels.ms', '.localtonet.com', '.interact.sh', '.oastify.com', '.burpcollaborator.net']
+    condition: selection_category and selection_tunnel_domains
+  falsepositives: [Legitimate use of tunneling services or long generated DNS labels]
+  level: high
+  tags: [attack.command-and-control, attack.t1071.004, attack.t1572]
+  severity: 11
+  mitre_tactic: Command and Control
+  mitre_tactic_id: TA0011
+  mitre_technique: T1071.004
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8403'
+  rule_number: 8403
+  title: Outbound Connection on Non-Standard C2 Port
+  id: 62fa6874-4024-4e1a-a0e3-8d5baa6cfb8f
+  status: stable
+  name: Outbound Connection on Non-Standard C2 Port
+  description: Detects network events connecting to a set of commonly abused non-standard command and control ports, excluding loopback destinations.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/network_connection
+  - https://github.com/SigmaHQ/sigma
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1571/
+  logsource: {category: network_connection, product: any}
+  detection:
+    selection_category: {event.category: network}
+    selection_port:
+      destination.port: [4444, 1337, 31337, 5555, 6666, 6667, 9001, 9999]
+    filter_blocked_scan: {event.outcome: blocked}
+    filter_loopback_destination:
+      destination.ip|startswith: ['127.', '0.0.0.0']
+    condition: selection_category and selection_port and not filter_blocked_scan and not filter_loopback_destination
+  falsepositives: [Authorized remote administration, development services, and applications configured on these ports]
+  level: medium
+  tags: [attack.command-and-control, attack.t1571]
+  severity: 7
+  mitre_tactic: Command and Control
+  mitre_tactic_id: TA0011
+  mitre_technique: T1571
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8404'
+  rule_number: 8404
+  title: High-Frequency HTTP C2 Beaconing Pattern
+  id: 9d478fb1-c719-455a-84b9-04417aee83f0
+  status: stable
+  name: High-Frequency HTTP C2 Beaconing Pattern
+  description: Detects repeated HTTP requests to the same non-static URI path from one source within a short interval.
+  references:
+  - https://github.com/SigmaHQ/sigma
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1071/001/
+  logsource: {category: web, product: any}
+  detection:
+    selection_category: {event.category: web}
+    filter_static_assets:
+      http.path|endswith: [.js, .css, .png, .jpg, .svg, .woff2, .ico]
+    filter_platform_api_access:
+      event.action: http_access_response
+    condition: selection_category and not filter_static_assets and not filter_platform_api_access
+  falsepositives: [Health checks, platform API access telemetry, polling applications, and API clients with frequent request intervals]
+  level: high
+  tags: [attack.command-and-control, attack.t1071.001]
+  severity: 11
+  mitre_tactic: Command and Control
+  mitre_tactic_id: TA0011
+  mitre_technique: T1071.001
+  threshold: 15
+  timeframe: 60
+  group_by: [source.ip, http.path]
+  cooldown: 60

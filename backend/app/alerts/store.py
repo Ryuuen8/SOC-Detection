@@ -4,10 +4,11 @@ import hashlib
 import json
 import os
 import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, delete, select
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, delete, select, func
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -25,16 +26,65 @@ class Base(DeclarativeBase):
 class ApiKeyRow(Base):
     __tablename__ = "api_keys"
     key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(36), unique=True, default=lambda: str(uuid.uuid4()))
     agent_id: Mapped[str] = mapped_column(String(128), index=True)
     source_name: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(default=True, index=True)
     is_admin: Mapped[bool] = mapped_column(default=False)
+    principal_type: Mapped[str] = mapped_column(String(32), default="analyst", server_default="analyst")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AgentRow(Base):
+    __tablename__ = "agents"
+    agent_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255))
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    os: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    os_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    agent_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    architecture: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    groups: Mapped[str] = mapped_column(Text, default="[]")
+    labels: Mapped[str] = mapped_column(Text, default="{}")
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    enrollment_method: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AgentConfigRow(Base):
+    __tablename__ = "agent_configs"
+    __table_args__ = (UniqueConstraint("scope_type", "scope_id", name="uq_agent_config_scope"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(32), index=True)
+    scope_id: Mapped[str] = mapped_column(String(128), index=True)
+    config_json: Mapped[str] = mapped_column(Text, default="{}")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    updated_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class AgentTaskRow(Base):
+    __tablename__ = "agent_tasks"
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(128), index=True)
+    action: Mapped[str] = mapped_column(String(64))
+    parameters_json: Mapped[str] = mapped_column(Text, default="{}")
+    alert_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    result_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class NormalizedEventRow(Base):
     __tablename__ = "normalized_events"
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     source_ip: Mapped[str | None] = mapped_column(String(64), index=True)
     destination_ip: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -59,7 +109,9 @@ class AlertRow(Base):
     alert_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     rule_id: Mapped[str] = mapped_column(String(64), index=True)
+    rule_number: Mapped[int | None] = mapped_column(Integer, index=True)
     rule_uuid: Mapped[str | None] = mapped_column(String(36))
+    detected_tool: Mapped[str] = mapped_column(String(128), default="unknown/native-shell")
     references: Mapped[str] = mapped_column("rule_references", Text, default="[]")
     correlated_rule_ids: Mapped[str] = mapped_column(Text, default="[]")
     mitre_techniques: Mapped[str] = mapped_column(Text, default="[]")
@@ -74,6 +126,24 @@ class AlertRow(Base):
     user_name: Mapped[str | None] = mapped_column(String(255), index=True)
     status: Mapped[str] = mapped_column(String(32), default="open")
     response: Mapped[str | None] = mapped_column(Text)
+    enrichment: Mapped[str] = mapped_column(Text, default="{}")
+    ioc_matched: Mapped[bool] = mapped_column(Boolean, default=False)
+    triage_status: Mapped[str] = mapped_column(String(32), default="new", server_default="new", index=True)
+    assigned_to: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    triage_notes: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class AlertSuppressionRow(Base):
+    __tablename__ = "alert_suppressions"
+    suppression_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    rule_id: Mapped[str] = mapped_column(String(64), index=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    host_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    reason: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
 
 class AlertEventRow(Base):
@@ -96,8 +166,9 @@ async def init_db() -> None:
         await connection.run_sync(Base.metadata.create_all)
         # Upgrade databases created before reconnaissance fields existed.
         additions = {
-            "normalized_events": {"destination_ip": "VARCHAR(64)", "destination_port": "INTEGER", "http_path": "TEXT", "http_status_code": "INTEGER", "process_command_line": "TEXT", "mitre_tactic": "VARCHAR(100)", "mitre_technique": "VARCHAR(32)", "rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'"},
-            "alerts": {"rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'", "correlated_rule_ids": "TEXT DEFAULT '[]'", "mitre_techniques": "TEXT DEFAULT '[]'"},
+            "api_keys": {"key_id": "VARCHAR(36)", "principal_type": "VARCHAR(32) DEFAULT 'analyst'"},
+            "normalized_events": {"agent_id": "VARCHAR(128)", "destination_ip": "VARCHAR(64)", "destination_port": "INTEGER", "http_path": "TEXT", "http_status_code": "INTEGER", "process_command_line": "TEXT", "mitre_tactic": "VARCHAR(100)", "mitre_technique": "VARCHAR(32)", "rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'"},
+            "alerts": {"rule_number": "INTEGER", "detected_tool": "VARCHAR(128) DEFAULT 'unknown/native-shell'", "rule_uuid": "VARCHAR(36)", "rule_references": "TEXT DEFAULT '[]'", "correlated_rule_ids": "TEXT DEFAULT '[]'", "mitre_techniques": "TEXT DEFAULT '[]'", "enrichment": "TEXT DEFAULT '{}'", "ioc_matched": "BOOLEAN DEFAULT FALSE", "triage_status": "VARCHAR(32) DEFAULT 'new'", "assigned_to": "VARCHAR(128)", "triage_notes": "TEXT DEFAULT '[]'", "updated_at": "TIMESTAMP"},
         }
         for table, columns_to_add in additions.items():
             for name, kind in columns_to_add.items():
@@ -107,6 +178,33 @@ async def init_db() -> None:
                         await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
                 elif engine.url.get_backend_name() == "postgresql":
                     await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {kind}")
+
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS ix_agents_is_active_last_seen ON agents (is_active, last_seen)",
+            "CREATE INDEX IF NOT EXISTS ix_agents_hostname ON agents (hostname)",
+            "CREATE INDEX IF NOT EXISTS ix_api_keys_agent_active ON api_keys (agent_id, is_active)",
+            "CREATE INDEX IF NOT EXISTS ix_agent_tasks_agent_status_created ON agent_tasks (agent_id, status, created_at)",
+        ):
+            await connection.exec_driver_sql(statement)
+
+    await backfill_agents()
+    async with SessionLocal() as session:
+        for row in (await session.scalars(select(ApiKeyRow).where(ApiKeyRow.key_id.is_(None)))).all():
+            row.key_id = str(uuid.uuid4())
+        await session.commit()
+
+
+async def backfill_agents() -> None:
+    """Create missing registry rows for API key identities."""
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(ApiKeyRow.agent_id, ApiKeyRow.source_name, func.min(ApiKeyRow.created_at)).group_by(ApiKeyRow.agent_id, ApiKeyRow.source_name).order_by(func.min(ApiKeyRow.created_at)))).all()
+        seen: set[str] = set()
+        for agent_id, source_name, created_at in rows:
+            if agent_id in seen or await session.get(AgentRow, agent_id):
+                continue
+            seen.add(agent_id)
+            session.add(AgentRow(agent_id=agent_id, name=source_name or agent_id, first_seen=created_at, enrollment_method="bootstrap"))
+        await session.commit()
 
 
 async def ensure_bootstrap_key(value: str | None) -> None:
@@ -121,24 +219,150 @@ async def ensure_bootstrap_key(value: str | None) -> None:
         if row:
             row.is_active = True
             row.is_admin = True
+            row.principal_type = "admin"
             row.source_name = "Environment bootstrap key"
         else:
-            session.add(ApiKeyRow(key_hash=digest, agent_id="bootstrap", source_name="Environment bootstrap key", is_active=True, is_admin=True))
+            session.add(ApiKeyRow(key_hash=digest, agent_id="bootstrap", source_name="Environment bootstrap key", is_active=True, is_admin=True, principal_type="admin"))
         await session.commit()
 
 
-async def create_api_key_record(agent_id: str, source_name: str, is_admin: bool = False) -> str:
+async def create_api_key_record(agent_id: str, source_name: str, is_admin: bool = False, principal_type: str = "analyst") -> str:
     token = secrets.token_urlsafe(32)
     async with SessionLocal() as session:
-        session.add(ApiKeyRow(key_hash=hash_api_key(token), agent_id=agent_id, source_name=source_name, is_active=True, is_admin=is_admin))
+        if await session.get(AgentRow, agent_id) is None:
+            session.add(AgentRow(agent_id=agent_id, name=source_name, enrollment_method="cli"))
+        session.add(ApiKeyRow(key_hash=hash_api_key(token), agent_id=agent_id, source_name=source_name, is_active=True, is_admin=is_admin, principal_type="admin" if is_admin else principal_type))
         await session.commit()
     return token
+
+
+async def list_api_keys(agent_id: str | None = None) -> list[ApiKeyRow]:
+    statement = select(ApiKeyRow)
+    if agent_id:
+        statement = statement.where(ApiKeyRow.agent_id == agent_id)
+    async with SessionLocal() as session:
+        return list((await session.scalars(statement.order_by(ApiKeyRow.created_at, ApiKeyRow.agent_id))).all())
+
+
+async def revoke_api_keys(agent_id: str, key_id: str | None = None) -> int:
+    from sqlalchemy import update
+    statement = update(ApiKeyRow).where(ApiKeyRow.agent_id == agent_id, ApiKeyRow.is_active.is_(True))
+    if key_id:
+        statement = statement.where(ApiKeyRow.key_id == key_id)
+    async with SessionLocal() as session:
+        result = await session.execute(statement.values(is_active=False))
+        await session.commit()
+        return int(result.rowcount or 0)
+
+
+async def rotate_api_key(agent_id: str) -> str:
+    token = secrets.token_urlsafe(32)
+    async with SessionLocal() as session:
+        async with session.begin():
+            agent = await session.get(AgentRow, agent_id)
+            if agent is None:
+                raise ValueError(f"Agent {agent_id!r} was not found")
+            if not agent.is_active:
+                raise ValueError(f"Agent {agent_id!r} is inactive")
+            keys = list((await session.scalars(select(ApiKeyRow).where(ApiKeyRow.agent_id == agent_id).order_by(ApiKeyRow.created_at.desc()))).all())
+            prior = keys[0] if keys else None
+            for row in keys:
+                if row.is_active:
+                    row.is_active = False
+            session.add(ApiKeyRow(key_hash=hash_api_key(token), agent_id=agent_id, source_name=prior.source_name if prior else agent.name, is_admin=prior.is_admin if prior else False, principal_type=prior.principal_type if prior else "collector", is_active=True))
+    return token
+
+
+async def create_agent_record(*, agent_id: str, name: str, hostname: str | None = None, os_name: str | None = None, os_version: str | None = None, agent_version: str | None = None, architecture: str | None = None, groups: list[str] | None = None, labels: dict[str, str] | None = None, notes: str | None = None, enrollment_method: str = "cli", issue_key: bool = False) -> tuple[AgentRow, str | None]:
+    token = secrets.token_urlsafe(32) if issue_key else None
+    async with SessionLocal() as session:
+        async with session.begin():
+            if await session.get(AgentRow, agent_id) is not None:
+                raise ValueError(f"Agent {agent_id!r} already exists")
+            row = AgentRow(agent_id=agent_id, name=name, hostname=hostname, os=os_name, os_version=os_version, agent_version=agent_version, architecture=architecture, groups=json.dumps(groups or []), labels=json.dumps(labels or {}), notes=notes, enrollment_method=enrollment_method)
+            session.add(row)
+            await session.flush()
+            if token:
+                session.add(ApiKeyRow(key_hash=hash_api_key(token), agent_id=agent_id, source_name=name, is_active=True, is_admin=False, principal_type="collector"))
+        return row, token
+
+
+async def update_agent_record(agent_id: str, values: dict[str, Any]) -> AgentRow | None:
+    async with SessionLocal() as session:
+        async with session.begin():
+            row = await session.get(AgentRow, agent_id)
+            if row is None:
+                return None
+            for field, value in values.items():
+                if field == "groups":
+                    row.groups = json.dumps(value)
+                elif field == "labels":
+                    row.labels = json.dumps(value)
+                else:
+                    setattr(row, field, value)
+            row.updated_at = datetime.now(timezone.utc)
+        return row
+
+
+async def remove_agent_record(agent_id: str) -> AgentRow | None:
+    async with SessionLocal() as session:
+        async with session.begin():
+            row = await session.get(AgentRow, agent_id)
+            if row is None:
+                return None
+            row.is_active = False
+            row.updated_at = datetime.now(timezone.utc)
+            from sqlalchemy import update
+            await session.execute(update(ApiKeyRow).where(ApiKeyRow.agent_id == agent_id).values(is_active=False))
+        return row
+
+
+async def touch_agent_record(agent_id: str, inventory: dict[str, Any] | None = None, *, seen_at: datetime | None = None) -> AgentRow | None:
+    now = seen_at or datetime.now(timezone.utc)
+    inventory = inventory or {}
+    async with SessionLocal() as session:
+        async with session.begin():
+            row = await session.get(AgentRow, agent_id)
+            if row is None:
+                return None
+            row.last_seen = now
+            if row.first_seen is None:
+                row.first_seen = now
+            for field in ("hostname", "os", "os_version", "agent_version", "architecture"):
+                if inventory.get(field) is not None:
+                    setattr(row, field, inventory[field])
+            row.updated_at = now
+        return row
+
+
+async def update_agent_heartbeat(agent_id: str, hostname: str | None = None, inventory: dict[str, Any] | None = None) -> None:
+    now = datetime.now(timezone.utc)
+    inventory = inventory or {}
+    if hostname and inventory.get("hostname") is None:
+        inventory["hostname"] = hostname
+    async with SessionLocal() as session:
+        row = await session.get(AgentRow, agent_id)
+        if row is None:
+            key = await session.scalar(select(ApiKeyRow).where(ApiKeyRow.agent_id == agent_id).order_by(ApiKeyRow.created_at))
+            row = AgentRow(agent_id=agent_id, name=key.source_name if key else agent_id, enrollment_method="bootstrap")
+            session.add(row)
+        row.last_seen = now
+        if row.first_seen is None:
+            row.first_seen = now
+        for field in ("hostname", "os", "os_version", "agent_version", "architecture"):
+            if inventory.get(field) is not None:
+                setattr(row, field, inventory[field])
+        row.updated_at = now
+        await session.commit()
 
 
 async def get_api_key(value: str) -> ApiKeyRow | None:
     async with SessionLocal() as session:
         row = await session.get(ApiKeyRow, hash_api_key(value))
         if row and row.is_active:
+            agent = await session.get(AgentRow, row.agent_id)
+            if agent is not None and not agent.is_active:
+                return None
             return row
         return None
 
@@ -158,7 +382,7 @@ def _event_row(event: SecurityEvent) -> dict[str, Any]:
     # NUL bytes can occur in any decoded field, not only raw_log. Sanitize both
     # the indexed columns and the JSON payload before passing them to PostgreSQL.
     payload = _sanitize_nuls(event.model_dump(by_alias=True))
-    row = {"event_id": event.event_id, "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "mitre_tactic": event.mitre_tactic, "mitre_technique": event.mitre_technique, "rule_uuid": event.rule_uuid, "references": json.dumps(event.references), "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": payload["raw_log"]}
+    row = {"event_id": event.event_id, "agent_id": event.labels.get("ingest.agent_id"), "timestamp": event.timestamp, "source_ip": event.source.ip, "destination_ip": event.destination.ip, "destination_port": event.destination.port, "http_path": event.http.path, "http_status_code": event.http.status_code, "process_command_line": event.process.command_line, "host_name": event.host.name, "user_name": event.user.name, "event_category": event.event_category, "event_outcome": event.event_outcome, "mitre_tactic": event.mitre_tactic, "mitre_technique": event.mitre_technique, "rule_uuid": event.rule_uuid, "references": json.dumps(event.references), "event_payload": json.dumps(payload, separators=(",", ":"), default=str), "raw_log": payload["raw_log"]}
     return _sanitize_nuls(row)
 
 
@@ -180,9 +404,17 @@ async def persist_events(events: list[SecurityEvent]) -> None:
 
 async def save_alert(alert: Alert) -> None:
     async with SessionLocal() as session:
+        suppression = await session.scalar(select(AlertSuppressionRow).where(
+            AlertSuppressionRow.rule_id == alert.rule_id,
+            (AlertSuppressionRow.source_ip.is_(None) | (AlertSuppressionRow.source_ip == alert.source_ip)),
+            (AlertSuppressionRow.host_name.is_(None) | (AlertSuppressionRow.host_name == alert.host_name)),
+            (AlertSuppressionRow.expires_at.is_(None) | (AlertSuppressionRow.expires_at > datetime.now(timezone.utc))),
+        ).limit(1))
+        if suppression:
+            return
         row = await session.get(AlertRow, alert.alert_id)
         if row is None:
-            row = AlertRow(**{**alert.model_dump(exclude={"matched_events", "response", "references", "correlated_rule_ids", "mitre_techniques"}), "references": json.dumps(alert.references), "correlated_rule_ids": json.dumps(alert.correlated_rule_ids), "mitre_techniques": json.dumps(alert.mitre_techniques), "matched_events": json.dumps(alert.matched_events), "response": json.dumps(alert.response) if alert.response else None})
+            row = AlertRow(**{**alert.model_dump(exclude={"matched_events", "response", "references", "correlated_rule_ids", "mitre_techniques", "enrichment", "triage_notes", "updated_at"}), "references": json.dumps(alert.references), "correlated_rule_ids": json.dumps(alert.correlated_rule_ids), "mitre_techniques": json.dumps(alert.mitre_techniques), "matched_events": json.dumps(alert.matched_events), "response": json.dumps(alert.response) if alert.response else None, "enrichment": json.dumps(alert.enrichment), "triage_notes": json.dumps(alert.triage_notes)})
             session.add(row)
             await session.flush()
         existing = set((await session.scalars(select(AlertEventRow.event_id).where(AlertEventRow.alert_id == alert.alert_id))).all())
@@ -200,20 +432,22 @@ async def save_alert(alert: Alert) -> None:
 
 
 def _alert_model(row: AlertRow) -> Alert:
-    return Alert(alert_id=row.alert_id, timestamp=row.timestamp, rule_id=row.rule_id, rule_uuid=row.rule_uuid, references=json.loads(row.references or "[]"), correlated_rule_ids=json.loads(row.correlated_rule_ids or "[]"), mitre_techniques=json.loads(row.mitre_techniques or "[]"), rule_name=row.rule_name, severity=row.severity, description=row.description, mitre_tactic=row.mitre_tactic, mitre_technique=row.mitre_technique, matched_events=json.loads(row.matched_events), source_ip=row.source_ip, host_name=row.host_name, user_name=row.user_name, status=row.status, response=json.loads(row.response) if row.response else None)
+    return Alert(alert_id=row.alert_id, timestamp=row.timestamp, rule_id=row.rule_id, rule_number=row.rule_number, detected_tool=row.detected_tool or "unknown/native-shell", rule_uuid=row.rule_uuid, references=json.loads(row.references or "[]"), correlated_rule_ids=json.loads(row.correlated_rule_ids or "[]"), mitre_techniques=json.loads(row.mitre_techniques or "[]"), rule_name=row.rule_name, severity=row.severity, description=row.description, mitre_tactic=row.mitre_tactic, mitre_technique=row.mitre_technique, matched_events=json.loads(row.matched_events), source_ip=row.source_ip, host_name=row.host_name, user_name=row.user_name, status=row.status, response=json.loads(row.response) if row.response else None, enrichment=json.loads(row.enrichment or "{}"), ioc_matched=bool(row.ioc_matched), triage_status=row.triage_status or "new", assigned_to=row.assigned_to, triage_notes=json.loads(row.triage_notes or "[]"), updated_at=row.updated_at)
 
 
-async def list_alerts(limit: int = 100, mitre_tactic: str | None = None, rule_id: str | None = None, mitre_technique: str | None = None) -> list[Alert]:
+async def list_alerts(limit: int = 100, mitre_tactic: str | None = None, rule_id: str | None = None, mitre_technique: str | None = None, triage_status: str | None = None, assigned_to: str | None = None) -> list[Alert]:
     statement = select(AlertRow)
     if mitre_tactic: statement = statement.where(AlertRow.mitre_tactic == mitre_tactic)
     if rule_id: statement = statement.where(AlertRow.rule_id == rule_id)
     if mitre_technique: statement = statement.where(AlertRow.mitre_technique == mitre_technique)
+    if triage_status: statement = statement.where(AlertRow.triage_status == triage_status)
+    if assigned_to: statement = statement.where(AlertRow.assigned_to == assigned_to)
     async with SessionLocal() as session:
         rows = (await session.scalars(statement.order_by(AlertRow.timestamp.desc()).limit(limit))).all()
         return [_alert_model(row) for row in rows]
 
 
-async def search_events(*, start: datetime | None = None, end: datetime | None = None, source_ip: str | None = None, host_name: str | None = None, user_name: str | None = None, event_category: str | None = None, event_outcome: str | None = None, destination_port: int | None = None, http_path: str | None = None, query: str | None = None, limit: int = 100, offset: int = 0) -> list[SecurityEvent]:
+async def search_events(*, start: datetime | None = None, end: datetime | None = None, source_ip: str | None = None, host_name: str | None = None, user_name: str | None = None, event_category: str | None = None, event_outcome: str | None = None, destination_port: int | None = None, http_path: str | None = None, query: str | None = None, agent_id: str | None = None, limit: int = 100, offset: int = 0) -> list[SecurityEvent]:
     statement = select(NormalizedEventRow)
     if start:
         statement = statement.where(NormalizedEventRow.timestamp >= start)
@@ -224,6 +458,8 @@ async def search_events(*, start: datetime | None = None, end: datetime | None =
             statement = statement.where(column == value)
     if query:
         statement = statement.where(NormalizedEventRow.raw_log.ilike(f"%{query}%"))
+    if agent_id:
+        statement = statement.where(NormalizedEventRow.agent_id == agent_id)
     if destination_port is not None: statement = statement.where(NormalizedEventRow.destination_port == destination_port)
     if http_path: statement = statement.where(NormalizedEventRow.http_path == http_path)
     statement = statement.order_by(NormalizedEventRow.timestamp.desc()).offset(offset).limit(limit)

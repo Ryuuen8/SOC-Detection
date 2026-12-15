@@ -13,10 +13,17 @@ import redis.asyncio as redis
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.alerts.store import ensure_bootstrap_key, events_for_alert, init_db, list_alerts, prune_events, search_events
-from app.core.security import ApiKeyPrincipal, authenticate, enforce_ingest_rate_limit, require_admin
+from app.alerts.store import backfill_agents, ensure_bootstrap_key, events_for_alert, init_db, list_alerts, prune_events, search_events
+from app.api.agents import config_router as agent_config_router, group_router as agent_groups_router, router as agents_router
+from app.api.auth import router as auth_router
+from app.api.intel import router as intel_router
+from app.api.alerts import router as alerts_router
+from app.api.forensics import router as forensics_router
+from app.core.security import ApiKeyPrincipal, enforce_ingest_rate_limit, require_admin, require_agent_read
 from app.engine.correlator import Correlator
 from app.engine.registry import RuleRegistry
+from app.engine.staleness import run_staleness_scanner
+from app.engine.heartbeat_buffer import enqueue_heartbeat, flush_heartbeats_now, run_heartbeat_flusher
 from app.ingestor.syslog import start_syslog
 from app.schemas.events import Alert, SecurityEvent
 from app.workers.stream_worker import initialize_streams, run_alert_worker, run_raw_worker
@@ -101,6 +108,7 @@ async def _retention_loop() -> None:
 async def lifespan(app: FastAPI):
     await init_db()
     await ensure_bootstrap_key(os.getenv("BOOTSTRAP_API_KEY"))
+    await backfill_agents()
     client = redis.from_url(REDIS_URL, decode_responses=True)
     await client.ping()
     registry = RuleRegistry()
@@ -118,6 +126,9 @@ async def lifespan(app: FastAPI):
     tasks.append(asyncio.create_task(run_alert_worker(client), name="alert-writer"))
     tasks.append(asyncio.create_task(registry.watch(lambda rules: _apply_rules(app, correlator, rules)), name="rule-watcher"))
     tasks.append(asyncio.create_task(_retention_loop(), name="event-retention"))
+    tasks.append(asyncio.create_task(run_heartbeat_flusher(client), name="agent-heartbeat-flusher"))
+    if os.getenv("AGENT_STALENESS_SCANNER_ENABLED", "true").lower() not in {"0", "false", "no", "off"}:
+        tasks.append(asyncio.create_task(run_staleness_scanner(client), name="agent-staleness-scanner"))
     app.state.background_tasks = tasks
     app.state.syslog_collector = syslog_collector
     try:
@@ -131,12 +142,23 @@ async def lifespan(app: FastAPI):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await flush_heartbeats_now(client)
+        except Exception:
+            logger.exception("Could not flush remaining agent heartbeats during shutdown")
         await client.aclose()
         from app.alerts.store import engine
         await engine.dispose()
 
 
 app = FastAPI(title="SOC Detection Platform API", description="Durable event ingestion, normalization, correlation, and alert API", version="2.0.0", lifespan=lifespan)
+app.include_router(agents_router)
+app.include_router(agent_groups_router)
+app.include_router(agent_config_router)
+app.include_router(auth_router)
+app.include_router(intel_router)
+app.include_router(alerts_router)
+app.include_router(forensics_router)
 app.add_middleware(PayloadSizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)
 
 
@@ -189,6 +211,16 @@ async def ingest(request: Request, principal: ApiKeyPrincipal = Depends(enforce_
     for event in events:
         envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": received_at, "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": json.dumps(event, separators=(",", ":"))}
         stream_ids.append(await request.app.state.redis.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))}))
+    if principal.agent_id:
+        report = next((event for event in reversed(events) if isinstance(event, dict)), {})
+        host = report.get("host") if isinstance(report.get("host"), dict) else {}
+        metadata = {
+            "hostname": host.get("name"), "os": host.get("os"),
+            "os_version": host.get("os_version"), "agent_version": report.get("agent_version"),
+            "architecture": host.get("architecture"),
+        }
+        await enqueue_heartbeat(request.app.state.redis, principal.agent_id, metadata)
+        await request.app.state.redis.delete(f"agent:disconnected_alerted:{principal.agent_id}")
     return {"status": "accepted", "stream_id": stream_ids[0]} if not batch else {"status": "accepted", "count": len(stream_ids), "stream_ids": stream_ids}
 
 
@@ -198,22 +230,22 @@ def _apply_rules(app: FastAPI, correlator: Correlator, rules: list[dict[str, Any
 
 
 @app.get("/api/v1/alerts", response_model=list[Alert])
-async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None, tactic: str | None = None, technique: str | None = None, _: ApiKeyPrincipal = Depends(authenticate)) -> list[Alert]:
-    return await list_alerts(limit, tactic or mitre_tactic, rule_id, technique)
+async def alerts(limit: int = Query(default=100, ge=1, le=1000), mitre_tactic: str | None = None, rule_id: str | None = None, tactic: str | None = None, technique: str | None = None, triage_status: str | None = None, assigned_to: str | None = None, _: ApiKeyPrincipal = Depends(require_agent_read)) -> list[Alert]:
+    return await list_alerts(limit, tactic or mitre_tactic, rule_id, technique, triage_status, assigned_to)
 
 
 @app.get("/api/v1/alerts/{alert_id}/events", response_model=list[SecurityEvent])
-async def alert_events(alert_id: str, _: ApiKeyPrincipal = Depends(authenticate)) -> list[SecurityEvent]:
+async def alert_events(alert_id: str, _: ApiKeyPrincipal = Depends(require_agent_read)) -> list[SecurityEvent]:
     return await events_for_alert(alert_id)
 
 
 @app.get("/api/v1/events", response_model=list[SecurityEvent])
-async def search_normalized_events(start: datetime | None = None, end: datetime | None = None, source_ip: str | None = None, host_name: str | None = None, user_name: str | None = None, category: str | None = None, event_category: str | None = None, event_outcome: str | None = None, destination_port: int | None = None, http_path: str | None = None, q: str | None = Query(default=None, max_length=500), limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0), _: ApiKeyPrincipal = Depends(authenticate)) -> list[SecurityEvent]:
+async def search_normalized_events(start: datetime | None = None, end: datetime | None = None, source_ip: str | None = None, host_name: str | None = None, user_name: str | None = None, category: str | None = None, event_category: str | None = None, event_outcome: str | None = None, destination_port: int | None = None, http_path: str | None = None, q: str | None = Query(default=None, max_length=500), limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0), _: ApiKeyPrincipal = Depends(require_agent_read)) -> list[SecurityEvent]:
     return await search_events(start=start, end=end, source_ip=source_ip, host_name=host_name, user_name=user_name, event_category=category or event_category, event_outcome=event_outcome, destination_port=destination_port, http_path=http_path, query=q, limit=limit, offset=offset)
 
 
 @app.get("/api/v1/rules")
-async def rules(_: ApiKeyPrincipal = Depends(authenticate)) -> list[dict[str, Any]]:
+async def rules(_: ApiKeyPrincipal = Depends(require_agent_read)) -> list[dict[str, Any]]:
     return app.state.rule_registry.public_rules()
 
 

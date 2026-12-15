@@ -1,62 +1,49 @@
-# Authentication Decision: API Keys Now, SSO/OIDC Later
+# Authentication Decision: API Keys by Default, Optional Keycloak RBAC
 
-Date: 2026-11-21  
-Status: Accepted for the current development stage
-
-## Context
-
-The backend currently has a single HTTP authentication mechanism: API keys. `backend/app/core/security.py` resolves `X-API-Key` or `Authorization: Bearer ...` against the `ApiKeyRow` table (`backend/app/alerts/store.py`) and exposes an `is_admin` flag for the rule-reload endpoint. In the React UI, an analyst saves one key in the top bar; it is shared with the Events page through `ApiKeyContext` and sent on every protected request.
-
-There is no user table, password hashing, login endpoint, session store, JWT validation, or identity provider integration. Syslog input is unauthenticated by design and is restricted only by network exposure.
+Date: 2026-12-09
+Status: Updated — Keycloak is an opt-in profile; API-key-only startup remains the default.
 
 ## Decision
 
-**Keep API keys as the only HTTP authentication mechanism for now.** Do not add users, passwords, sessions, JWT, or an external identity provider during the current development stage.
+Keep the standalone deployment working with API keys and no identity-provider dependency. Add an optional Keycloak OIDC profile for analyst, operator, and administrator access when the system is shared or deployed beyond a single operator.
 
-The existing top-bar key control remains the analyst entry point, and API keys continue to authenticate both machine ingestion (`POST /api/v1/ingest`) and analyst read/admin endpoints. `GET /api/v1/health` remains open for liveness checks.
+API keys remain the machine credential for ingest, heartbeats, configuration fetch, and agent task acknowledgement. OIDC access tokens are for interactive SOC users. `OIDC_ENABLED` defaults to `false`; with it disabled, bearer credentials continue to be resolved as API keys.
 
-### Rationale
+## Keycloak profile
 
-- The stack is still a local, single-operator development/lab system; an IdP adds infrastructure that is not yet justified.
-- One credential type covers both agents and the UI with minimal code and no new runtime dependency.
-- The current deployment, docs, and 34 backend tests remain valid with no migration.
-- SSO can be introduced later without changing the ingestion contract, because agent credentials and analyst credentials are already separate concerns in practice.
+The optional `sso` Compose profile starts Keycloak and imports `infra/keycloak/realm-soc-platform.json`. The realm contains:
 
-## Keycloak / SSO evaluation
+- Public SPA client `soc-ui`, authorization code flow with PKCE S256, and local callbacks on ports 5173 and 3000.
+- API audience `soc-api`, included in access-token `aud`.
+- Realm roles `soc-analyst`, `soc-operator`, and `soc-admin`.
 
-Keycloak was evaluated as the self-hosted OIDC candidate. It was **not adopted now**, but it remains the preferred IdP if SSO is added later.
+The React app redirects through Keycloak authorization code + PKCE. It validates `state` and the ID-token `nonce`, refreshes short-lived access tokens, and keeps the OIDC session in browser `sessionStorage`. The API independently validates JWT signature against cached JWKS, issuer, audience, and expiration before granting scopes. Role checks always happen on the API; frontend role display is informational.
 
-| Scenario | Fit | Notes |
-|---|---|---|
-| Multi-user / shared SOC deployment | 8/10 | Central accounts, MFA, lockout, audit, and role management replace code we would otherwise have to write. |
-| Local single-operator Kali lab | 4/10 | Extra container, database schema, realm/client setup, and Docker networking complexity outweigh the benefit today. |
-| Enterprise-SSO demo / portfolio | 9/10 | A real IdP with standard OIDC flows demonstrates the intended production design. |
+| Keycloak realm role | API scopes |
+|---|---|
+| `soc-analyst` | `soc:read`, `agent:read` |
+| `soc-operator` | `soc:read`, `soc:write`, `agent:read`, `agent:write` |
+| `soc-admin` | `soc:read`, `soc:write`, `soc:admin`, `agent:read`, `agent:write`, `agent:admin` |
 
-Strengths for this system: no user model to build in the backend, realm roles map cleanly to the existing admin concept, standards-based Authorization Code + PKCE/JWKS validation, and better login security controls than a hand-rolled login form.
+The default role claim path (`realm_access.roles`) is configurable with `OIDC_ROLE_CLAIM`; the three default SOC role names map in `backend/app/core/rbac.py`.
 
-Costs: additional Compose service and memory, realm/client configuration, redirect-URI and web-origin setup, a browser-facing issuer URL that the backend container must also validate against, TLS/`Secure` cookie handling in real deployments, and stub-provider support in tests.
+## Local setup
 
-No Keycloak or OIDC code, containers, or configuration were added as part of this decision.
+1. Set a unique `KEYCLOAK_ADMIN_PASSWORD` in `.env`; do not use the sample value for a shared deployment. The imported `admin/admin123` and `analyst/analyst123` accounts are local lab users only.
+2. Set `OIDC_ENABLED=true` in `.env` and start the optional service with `docker compose --profile sso up -d`.
+3. Runtime discovery reads the issuer and client ID from `/api/v1/auth/config`; copy `frontend/.env.example` only to override local browser settings. Start Vite at `http://localhost:5173`.
+4. Open Keycloak at `http://localhost:8080`, create a SOC user, and assign one of the three realm roles.
+5. Sign in from the SOC app’s Credentials dialog.
 
-## Deferred plan: generic OIDC with a Keycloak-first profile
+Defaults coordinate the browser issuer (`http://localhost:8080/realms/soc-platform`) with the API container’s JWKS URL (`http://keycloak:8080/realms/soc-platform/protocol/openid-connect/certs`). For another hostname or reverse proxy, set the browser authority, API issuer, audience, and JWKS URL so the token `iss` matches exactly and the API can reach the JWKS endpoint. Keep Keycloak behind HTTPS and restrict client redirect URIs and web origins in shared deployments.
 
-When the system moves beyond single-operator development:
+The Keycloak service is bound to loopback and uses the development server command for local use. Production deployments should use a supported external Keycloak database, TLS termination, secure browser origins, and a production Keycloak start mode.
 
-1. **Backend:** implement generic OIDC discovery and Authorization Code + PKCE, verify ID/access tokens via JWKS with `iss`, `aud`, and `exp` checks. Do not bind the code to Keycloak-specific endpoints.
-2. **Session:** issue an opaque server-side session held in an `httpOnly` cookie; store the session in Redis or a signed cookie containing only minimal claims. Add `/api/v1/auth/login`, `/callback`, `/me`, and `/logout`.
-3. **Authorization:** map an IdP role such as `siem-admin` to the current admin check used by `/api/v1/admin/rules/reload`; `siem-analyst` gets read access to alerts, events, and rules.
-4. **Deployment:** add Keycloak behind an optional Compose profile (for example `sso`) with a realm-export JSON so it starts preconfigured. Keep the default profile unchanged.
-5. **Networking:** account for the browser reaching Keycloak at `localhost:8080` while the backend container reaches it at `keycloak:8080`; configure a consistent issuer/hostname or separate discovery URL and expected issuer.
-6. **Frontend:** replace the top-bar key form with a login button and user menu, bootstrap via `GET /auth/me`, and redirect to login on `401`. Keep API keys visible only as ingestion credentials on the Data sources page.
-7. **Ingestion:** retain API keys for `POST /api/v1/ingest` and keep Syslog unauthenticated and network-restricted.
-8. **Testing:** use a stub OIDC provider or signed-token fixtures so the default test suite does not require a live IdP.
-9. **Production:** terminate TLS at a reverse proxy and use `Secure` cookies; localhost development may use `Secure=false`.
+## API-key behavior and RBAC
 
-## Consequences
+- OIDC off: the existing `BOOTSTRAP_API_KEY` admin workflow and API-key validation work without contacting Keycloak.
+- OIDC on: `Authorization: Bearer` is validated as an OIDC JWT; `X-API-Key` remains available for machine clients and continues to be used by the ingest dependency.
+- Admin API keys map to all scopes, analyst keys map to read scope, and collector keys remain limited to their agent-scoped endpoints.
+- Syslog remains unauthenticated and should be network-restricted.
 
-- **Positive:** no extra moving parts today; current workflows, deployment, and tests stay unchanged; clear upgrade path that does not disturb ingestion.
-- **Negative:** no per-user attribution, MFA, central account lifecycle, or SSO audit trail. Anyone holding the shared key has the same access, and keys must be rotated manually.
-
-## Revisit trigger
-
-Reopen this decision when any of the following becomes true: more than one analyst needs access, the stack is shared or deployed beyond localhost, MFA or central identity becomes a requirement, or compliance requires attributable user logins.
+OIDC browser tokens are not used for ingestion, and Keycloak is not required by the default Compose profile. This keeps the local single-operator path intact while allowing attributable users and centralized role management when needed.

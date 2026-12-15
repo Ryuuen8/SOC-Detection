@@ -1,0 +1,154 @@
+rules:
+- rule_id: '4001'
+  rule_number: 4001
+  title: Web Application SQL Injection Attempt
+  id: f0197ce3-7104-45e4-863a-9b7d5fb81bca
+  status: stable
+  name: Web Application SQL Injection Attempt
+  description: Detects common SQL injection signatures in web request URIs or request bodies when the sensor provides them. A matching request returning HTTP 200 is raised to critical severity.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/web/web_sql_injection_in_access_logs.yml
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
+  - https://attack.mitre.org/techniques/T1190/
+  logsource: {category: webserver, product: any}
+  detection:
+    selection_category: {event.category: web}
+    selection_path:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "raise_error(", "exp(~(select", "extractvalue(", "updatexml("]
+    selection_body:
+      http.request_body|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "raise_error(", "exp(~(select", "extractvalue(", "updatexml("]
+    filter_other_web_payload:
+      http.path|contains: ["../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini", ";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    condition: selection_category and (selection_path or selection_body) and not filter_other_web_payload
+  falsepositives: [Legitimate application searches containing SQL-like text.]
+  level: high
+  tags: [attack.initial_access, attack.t1190]
+  severity: 11
+  mitre_tactic: Initial Access
+  mitre_tactic_id: TA0001
+  mitre_technique: T1190
+  timeframe: 60
+  threshold: 1
+  group_by: [source.ip]
+  cooldown: 60
+- rule_id: '4002'
+  rule_number: 4002
+  title: Web Directory and Path Traversal Exploitation
+  id: 14abe529-dd55-42e2-aeda-dabc3669f7e6
+  status: stable
+  name: Web Directory and Path Traversal Exploitation
+  description: Detects directory traversal and sensitive file path probes in web request URIs.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/web/web_path_traversal_exploitation.yml
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
+  - https://attack.mitre.org/techniques/T1190/
+  logsource: {category: webserver, product: any}
+  detection:
+    selection_category: {event.category: web}
+    selection_payload:
+      http.path|contains: ["../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini"]
+    filter_other_web_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", ";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    condition: selection_category and selection_payload and not filter_other_web_payload
+  falsepositives: [Authorized vulnerability scanning and application paths containing traversal strings.]
+  level: high
+  tags: [attack.initial_access, attack.t1190]
+  severity: 11
+  mitre_tactic: Initial Access
+  mitre_tactic_id: TA0001
+  mitre_technique: T1190
+  timeframe: 60
+  threshold: 1
+  group_by: [source.ip]
+  cooldown: 60
+- rule_id: '4003'
+  rule_number: 4003
+  title: Web Command Injection and XSS Exploitation
+  id: 8f86d9fd-889e-4cbd-8eaf-55b8760cb656
+  status: stable
+  name: Web Command Injection and XSS Exploitation
+  description: Detects command injection and cross-site scripting signatures in web request URIs or request bodies when the sensor provides them.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/web/web_command_injection_in_access_logs.yml
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
+  - https://attack.mitre.org/techniques/T1190/
+  logsource: {category: webserver, product: any}
+  detection:
+    selection_category: {event.category: web}
+    selection_path:
+      http.path|contains: [";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    selection_body:
+      http.request_body|contains: [";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    filter_other_web_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", '" or "1"="1', "pg_sleep(", "sleep(", "benchmark(", "waitfor delay", "information_schema", "load_file(", "into outfile", "@@version", "../", "..\\", "%2e%2e%2f", "%2e%2e/", "..%2f", "%252e%252e%252f", "/etc/passwd", "/etc/shadow", "windows/win.ini", "boot.ini"]
+    condition: selection_category and (selection_path or selection_body) and not filter_other_web_payload
+  falsepositives: [Authorized security testing and benign script examples in request data.]
+  level: high
+  tags: [attack.initial_access, attack.t1190]
+  severity: 11
+  mitre_tactic: Initial Access
+  mitre_tactic_id: TA0001
+  mitre_technique: T1190
+  timeframe: 60
+  threshold: 1
+  group_by: [source.ip]
+  cooldown: 60
+- rule_id: '4004'
+  rule_number: 4004
+  title: Web Shell Drop in Web Root Directory
+  id: 84fad162-9b79-4434-8c91-ec6a9e601f77
+  status: stable
+  name: Web Shell Drop in Web Root Directory
+  description: Detects web executable files created in common web root directories.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/linux/file_event_lnx_webshell_creation.yml
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/file_event_win_webshell_creation.yml
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0250-web_rules.xml
+  - https://attack.mitre.org/techniques/T1505/003/
+  logsource: {category: file_event, product: any}
+  detection:
+    selection_category: {event.category: file}
+    selection_path:
+      file.path|contains: ["/var/www/", "/usr/share/nginx/", "/srv/www/", "/opt/tomcat/webapps/", "\\inetpub\\wwwroot\\", "\\htdocs\\"]
+    selection_extension:
+      file.name|endswith: [".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".cfm", ".cgi"]
+    condition: selection_category and selection_path and selection_extension
+  falsepositives: [Legitimate web application deployments and updates.]
+  level: critical
+  tags: [attack.initial_access, attack.t1505.003]
+  severity: 15
+  mitre_tactic: Initial Access
+  mitre_tactic_id: TA0001
+  mitre_technique: T1505.003
+  timeframe: 60
+  threshold: 1
+  group_by: [source.ip]
+  cooldown: 60
+- rule_id: '4005'
+  rule_number: 4005
+  title: Valid Accounts After Failures or Remote Root Login
+  id: d97c1830-65c1-4a08-8e58-611abba39516
+  status: stable
+  name: Valid Accounts After Failures or Remote Root Login
+  description: Detects remote root SSH authentication or successful authentication following at least three failures from the same source within 300 seconds.
+  references:
+  - https://github.com/SigmaHQ/sigma/blob/master/rules/linux/lnx_sshd_root_login.yml
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0575-sshd_rules.xml
+  - https://attack.mitre.org/techniques/T1078/
+  - https://attack.mitre.org/techniques/T1133/
+  logsource: {product: linux, service: sshd}
+  detection:
+    selection_success: {event.category: authentication, event.outcome: success}
+    selection_root: {user.name: root, source.ip|exists: true}
+    condition: selection_success and selection_root
+  falsepositives: [Authorized administrators using remote root access or users mistyping credentials.]
+  level: high
+  tags: [attack.initial_access, attack.t1078, attack.t1133]
+  severity: 11
+  mitre_tactic: Initial Access
+  mitre_tactic_id: TA0001
+  mitre_technique: T1078
+  timeframe: 300
+  threshold: 1
+  group_by: [source.ip]
+  cooldown: 300

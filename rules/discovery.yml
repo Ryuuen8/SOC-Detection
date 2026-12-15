@@ -15,9 +15,9 @@ rules:
   detection:
     selection: &id001
       event.category: process
-      process.command_line|re: '(?i)(whoami|\bid\b|uname(?: -a)?|cat /etc/passwd|ip addr|ss -tulpn|netstat|arp -a|nltest|net
-        user|net group|systeminfo|bloodhound)'
-    condition: selection
+      process.command_line|re: '(?i)(whoami|\bid\b|uname(?: -a)?|cat /etc/passwd|ip addr|ss -tulpn|netstat|arp -a|net user|systeminfo)'
+    filter_windows_host: {host.os: windows}
+    condition: selection and not filter_windows_host
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
   level: high
@@ -98,7 +98,9 @@ rules:
       event.category: network
       event.code: '5140'
       event.action: smb_share_access
-    condition: selection
+    filter_admin_share:
+      winlog.share_name|contains: ['ADMIN$', 'C$', 'IPC$']
+    condition: selection and not filter_admin_share
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
   level: medium
@@ -173,6 +175,7 @@ rules:
   detection:
     selection:
       event.category: process
+      host.os: windows
       process.command_line|re: (?i)(?:^|[\s;&|])(?:whoami|id|uname(?:\s+-a)?|ip\s+addr|ifconfig|ss\s+-tulpn|netstat|arp\s+-a|cat\s+/etc/passwd|systeminfo|net\s+user|net\s+localgroup\s+administrators)(?:\s|$)
     condition: selection
   falsepositives:
@@ -189,6 +192,7 @@ rules:
   mitre_technique: T1082
   selection:
     event.category: process
+    host.os: windows
     process.command_line|re: (?i)(?:^|[\s;&|])(?:whoami|id|uname(?:\s+-a)?|ip\s+addr|ifconfig|ss\s+-tulpn|netstat|arp\s+-a|cat\s+/etc/passwd|systeminfo|net\s+user|net\s+localgroup\s+administrators)(?:\s|$)
   timeframe: 120
   group_by:
@@ -204,7 +208,7 @@ rules:
   id: 2f58c206-972a-4494-bc65-5055e9c2ee8c
   status: test
   name: Active Directory and Domain Enumeration
-  description: Detects common BloodHound, domain trust, group, and LDAP enumeration commands.
+  description: Detects domain trust, group, and directory enumeration commands distinct from BloodHound and LDAP tooling.
   references:
   - https://attack.mitre.org/techniques/T1087/002/
   - https://attack.mitre.org/techniques/T1069/002/
@@ -216,13 +220,10 @@ rules:
     selection:
       event.category: process
       process.command_line|contains:
-      - Invoke-BloodHound
-      - SharpHound
       - nltest /domain_trusts
       - nltest /dclist
       - net group "Domain Admins"
       - dsquery
-      - ldapsearch
     condition: selection
   falsepositives:
   - Authorized identity audits and directory administration.
@@ -237,13 +238,10 @@ rules:
   selection:
     event.category: process
     process.command_line|contains:
-    - Invoke-BloodHound
-    - SharpHound
     - nltest /domain_trusts
     - nltest /dclist
     - net group "Domain Admins"
     - dsquery
-    - ldapsearch
   threshold: 1
   cooldown: 60
 - rule_id: '5006'
@@ -265,7 +263,6 @@ rules:
       process.command_line|contains:
       - net view
       - net share
-      - smbclient -L
       - enum4linux
     condition: selection
   falsepositives:
@@ -283,7 +280,6 @@ rules:
     process.command_line|contains:
     - net view
     - net share
-    - smbclient -L
     - enum4linux
   threshold: 1
   cooldown: 60

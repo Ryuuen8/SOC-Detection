@@ -76,8 +76,8 @@ async def test_recon_then_bruteforce_emits_kill_chain_alert(redis_store):
         data = {"event.outcome": "blocked", "source.ip": "198.51.100.43", "destination.ip": "192.0.2.12", "destination.port": port}
         fired.extend(await engine.evaluate(event("network", **data)))
     later = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
-    for user in ("root", "admin", "guest", "oracle", "postgres"):
-        e = event("authentication", **{"source.ip": "198.51.100.43", "host.name": "ssh01", "user.name": user, "event.outcome": "failure", "timestamp": later})
+    for _ in range(5):
+        e = event("authentication", **{"source.ip": "198.51.100.43", "host.name": "ssh01", "user.name": "root", "event.outcome": "failure", "timestamp": later})
         fired.extend(await engine.evaluate(e))
     assert any(alert.rule_id == "2001" for alert in fired)
     assert any(alert.rule_id == "1001" for alert in fired)
@@ -100,10 +100,10 @@ async def test_bruteforce_rule_2006_only_fires_after_recon_and_threshold(redis_s
     for port in list(range(2100, 2112)) + [2100, 2101, 2102]:
         await engine.evaluate(event("network", **{"event.outcome": "blocked", "source.ip": "198.51.100.45", "destination.ip": "192.0.2.45", "destination.port": port}))
     seen = []
-    for index in range(4):
-        seen.extend(await engine.evaluate(event("authentication", **{"source.ip": "198.51.100.45", "host.name": "ssh02", "user.name": f"user{index}", "event.outcome": "failure"})))
+    for _ in range(4):
+        seen.extend(await engine.evaluate(event("authentication", **{"source.ip": "198.51.100.45", "host.name": "ssh02", "user.name": "user0", "event.outcome": "failure"})))
     assert not any(alert.rule_id == "2006" for alert in seen)
-    seen.extend(await engine.evaluate(event("authentication", **{"source.ip": "198.51.100.45", "host.name": "ssh02", "user.name": "user4", "event.outcome": "failure"})))
+    seen.extend(await engine.evaluate(event("authentication", **{"source.ip": "198.51.100.45", "host.name": "ssh02", "user.name": "user0", "event.outcome": "failure"})))
     assert any(alert.rule_id == "2006" for alert in seen)
 
 

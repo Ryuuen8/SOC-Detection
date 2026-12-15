@@ -9,6 +9,7 @@ from typing import Any
 from redis.exceptions import ResponseError
 
 from app.alerts.store import persist_events, save_alert
+from app.enrichment.ip_tracker import enrich_event
 from app.engine.correlator import Correlator
 from app.normalizer.decoders import decode_event
 from app.schemas.events import Alert, SecurityEvent
@@ -108,6 +109,13 @@ async def run_raw_worker(redis_client: Any, correlator: Correlator, worker_name:
                     normalized[stream_id] = _normalize(fields, stream_id)
                 except Exception as exc:
                     malformed[stream_id] = (fields, str(exc))
+            for event in normalized.values():
+                try:
+                    await enrich_event(event, redis_client)
+                except Exception:
+                    # Enrichment is passive and fail-open; malformed/temporary cache data
+                    # must not interrupt ingestion or detection.
+                    logger.exception("IP enrichment failed for event %s", event.event_id)
             for stream_id, (fields, error) in malformed.items():
                 try:
                     await _dead_letter(redis_client, stream_id, fields, error)

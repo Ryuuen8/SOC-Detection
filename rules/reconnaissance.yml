@@ -16,7 +16,9 @@ rules:
     selection: &id001
       event.category: network
       event.outcome: blocked
-    condition: selection
+    filter_stealth_flags:
+      network.tcp_flags|re: (?i)(^|[, +])(NULL|XMAS|SYN,?FIN)([, +]|$)
+    condition: selection and not filter_stealth_flags
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
   level: high
@@ -89,9 +91,10 @@ rules:
   id: aa0fb1ce-c776-4a4f-a872-981aa886572e
   status: test
   name: Web Directory and Vulnerability Enumeration
-  description: Many 403 or 404 responses across distinct paths from one client.
+  description: Many 401, 403, or 404 responses across distinct paths from one client, including scans blocked by the lab gateway.
   references:
   - https://attack.mitre.org/techniques/T1595/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/web
   - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0245-web_rules.xml
   - https://github.com/SigmaHQ/sigma/tree/master/rules/network/
   logsource:
@@ -100,9 +103,14 @@ rules:
     selection: &id003
       event.category: web
       http.status_code|in:
+      - 401
       - 404
       - 403
-    condition: selection
+    filter_sensitive_endpoint:
+      http.path|re: (?i)^/(?:\.env|\.git/config|wp-login\.php|phpmyadmin|actuator/env|server-status|backup\.zip|swagger\.json)(?:[/?]|$)
+    filter_exploit_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "' or 1=1", "pg_sleep(", "../", "%2e%2e%2f", "/etc/passwd", ";id;", "$(whoami)", "<script>", "onerror=", "javascript:"]
+    condition: selection and not filter_sensitive_endpoint and not filter_exploit_payload
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
   level: medium
@@ -116,7 +124,7 @@ rules:
   timeframe: 60
   group_by:
   - source.ip
-  threshold: 25
+  threshold: 15
   group_mode: all
   response: notify
   cooldown: 60
@@ -139,7 +147,9 @@ rules:
     selection: &id004
       event.category: web
       http.path|re: (?i)^/(?:\.env|\.git/config|wp-login\.php|phpmyadmin|actuator/env|server-status|backup\.zip|swagger\.json)(?:[/?]|$)
-    condition: selection
+    filter_exploit_payload:
+      http.path|contains: ["union select", "union%20select", "union+select", "union all select", "' or '1'='1", "' or 1=1", "pg_sleep(", "sleep(", "benchmark(", "information_schema", "load_file(", "../", "%2e%2e%2f", "/etc/passwd", "/etc/shadow", ";cat ", "|cat ", ";id;", "|id", "$(whoami)", "`whoami`", ";wget ", ";curl ", "|bash", "<script>", "%3cscript%3e", "onerror=", "onload=", "javascript:"]
+    condition: selection and not filter_exploit_payload
   falsepositives:
   - Authorized vulnerability scanners, administrators, or security tooling may produce similar telemetry.
   level: high
@@ -159,6 +169,42 @@ rules:
   cooldown: 120
   distinct_field: http.path
   distinct_threshold: 3
+  mitre_tactic_id: TA0043
+- rule_id: '2009'
+  title: Self-Identifying Web Scanner User-Agent
+  id: 20baf31a-11a0-4f74-a5bf-84583290cc5c
+  status: test
+  name: Self-Identifying Web Scanner User-Agent
+  description: Detects requests whose User-Agent explicitly identifies a common web scanner. User-Agent strings can be changed or spoofed.
+  references:
+  - https://attack.mitre.org/techniques/T1595/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/web
+  - https://github.com/wazuh/wazuh-ruleset/blob/master/rules/0245-web_rules.xml
+  logsource:
+    category: webserver
+  detection:
+    selection:
+      event.category: web
+      http.user_agent|re: '(?i)(^|[^a-z0-9])(sqlmap|dirb|ffuf|gobuster|nikto|nuclei|wfuzz|zap(?:roxy)?|burp(?: suite)?|acunetix|arachni|w3af|nessus|openvas)([/\s]|$)'
+    filter_known_attack:
+      http.path|contains: ["union select", "union%20select", "union+select", "../", "%2e%2e", ";id;", "pg_sleep(", "information_schema"]
+    filter_enumeration_response:
+      http.status_code|in: [401, 403, 404]
+    condition: selection and not filter_known_attack and not filter_enumeration_response
+  falsepositives:
+  - Authorized security testing or clients that copy a scanner User-Agent.
+  level: medium
+  tags:
+  - attack.reconnaissance
+  - attack.t1595
+  severity: 7
+  mitre_tactic: Reconnaissance
+  mitre_technique: T1595
+  timeframe: 60
+  threshold: 1
+  group_by:
+  - source.ip
+  cooldown: 60
   mitre_tactic_id: TA0043
 - rule_id: '2007'
   title: DNS Zone Transfer Probe

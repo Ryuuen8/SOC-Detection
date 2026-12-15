@@ -25,7 +25,7 @@ Build a **standalone, production-grade SIEM/SOC detection and correlation platfo
   - `GET /api/v1/events`
   - `GET /api/v1/alerts`
 - API key validation and rate limiting.
-- Analyst UI uses a separate key from ingestion agents; see [Authentication decision](authentication-decision.md) for the deferred SSO/OIDC plan.
+- Analyst UI can use a separate API key or the optional Keycloak OIDC profile; ingestion continues to use API keys. See [Authentication decision](authentication-decision.md).
 
 ### Streaming & stateful engine
 
@@ -112,8 +112,8 @@ Build a **standalone, production-grade SIEM/SOC detection and correlation platfo
 
 ## Relationship to the current implementation
 
-- The core architecture, completed-tactic rules, and automated validation suites are implemented; the backend suite currently reports **34 passing tests**.
-- API keys are the only HTTP auth mechanism today; Keycloak/SSO is evaluated and deferred in [Authentication decision](authentication-decision.md).
+- The core architecture, completed-tactic rules, and automated validation suites are implemented; the backend suite currently reports **121 passing tests** (2 skipped).
+- API keys remain the machine and single-operator credential; optional Keycloak OIDC RBAC is available for interactive SOC users when enabled. See [Authentication decision](authentication-decision.md).
 - Detailed implementation coverage and any parser/rule nuances are recorded in [System verification](system-verification.md).
 - Tactics listed under "Planned remaining tactics" are roadmap items, not yet implemented.
 
@@ -122,7 +122,7 @@ Build a **standalone, production-grade SIEM/SOC detection and correlation platfo
 1. Resolve any remaining nuances listed in the verification report.
 2. Add agent key lifecycle commands (`list-keys`, `revoke-key`, `rotate-key`) as Phase 0 of the [Agent Manager Plan](agent-manager-plan.md).
 3. Build the Wazuh-inspired agent registry, enrollment, heartbeat/status, and UI (Agent Manager Plan Phases 1–2).
-4. Start the [IP Tracker Plan](ip-tracker-plan.md) at **Stage 1 only** (foundations and passive enrichment); proceed to later stages only after an explicit go/no-go decision.
+4. ✅ Complete [IP Tracker Stage 1](ip-tracker-plan.md) (foundations and passive enrichment); hold for explicit review before any Stage 2 go/no-go.
 5. Implement the next tactic group (Initial Access and Execution) with matching Kali simulations.
 6. Expand live validation coverage as new rules land.
-7. Introduce the optional Keycloak/SSO profile when the system moves beyond single-operator development.
+7. ✅ Introduce the optional Keycloak/SSO profile for shared SOC access while preserving API-key-only startup and collector authentication.

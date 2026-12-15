@@ -107,7 +107,7 @@ class RuleDefinition(BaseModel):
                 references = [word for word in words if word.lower() not in {"and", "or", "not", "of", "all", "them", "1"} and word not in {"(", ")"}]
                 if not references or any(ref not in selectors and not (ref.endswith("*") and any(name.startswith(ref[:-1]) for name in selectors)) for ref in references):
                     raise ValueError("detection.condition references an unknown selector")
-        if self.tags and not any(re.fullmatch(r"attack\.[a-z0-9_]+(?:\.[0-9]{3})?", tag) for tag in self.tags):
+        if self.tags and not any(re.fullmatch(r"attack\.[a-z0-9_-]+(?:\.[0-9]{3})?", tag) for tag in self.tags):
             raise ValueError("Sigma ATT&CK tags must use the attack.<lowercase_namespace> format")
         if self.id is not None:
             if not any(tag.startswith("attack.") and not re.fullmatch(r"attack\.t[0-9]{4}(?:\.[0-9]{3})?", tag) for tag in self.tags):

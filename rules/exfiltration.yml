@@ -1,0 +1,135 @@
+rules:
+- rule_id: '8501'
+  rule_number: 8501
+  title: Outbound File Upload via Command-Line and LOLBin Utilities
+  id: 7169cf37-9881-43a5-b312-1e4b4ff729c7
+  status: stable
+  name: Outbound File Upload via Command-Line and LOLBin Utilities
+  description: Detects command-line utilities and built-in transfer tools used to upload local files or data to remote services.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1048/003/
+  - https://attack.mitre.org/techniques/T1567/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_curl_name: {process.name|endswith: [curl, curl.exe]}
+    selection_curl_upload:
+      process.command_line|contains: [' -T ', ' --upload-file ', ' -F ', ' --form ', ' --data-binary @', ' -d @', ' --data @']
+    selection_wget_name: {process.name|endswith: wget}
+    selection_wget_upload:
+      process.command_line|contains: [--post-file, --post-data]
+    selection_lolbin_name:
+      process.name|endswith: [certreq.exe, bitsadmin.exe, powershell.exe, pwsh.exe]
+    selection_lolbin_upload:
+      process.command_line|contains: [' -Post ', ' /upload ', 'Invoke-RestMethod -Method Post', 'Invoke-WebRequest -Method Post', '-InFile ']
+    filter_cloud_webhook_destinations:
+      process.command_line|contains: [transfer.sh, file.io, 0x0.st, pastebin.com, hastebin.com, discord.com/api/webhooks, hooks.slack.com, api.telegram.org, api.github.com/gists, content.dropboxapi.com, mega.nz]
+    condition: selection_category and not filter_cloud_webhook_destinations and ((selection_curl_name and selection_curl_upload) or (selection_wget_name and selection_wget_upload) or (selection_lolbin_name and selection_lolbin_upload))
+  falsepositives: [Authorized file uploads, software deployment, and automation scripts]
+  level: high
+  tags: [attack.exfiltration, attack.t1048.003, attack.t1567]
+  severity: 11
+  mitre_tactic: Exfiltration
+  mitre_tactic_id: TA0010
+  mitre_technique: T1048.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8502'
+  rule_number: 8502
+  title: Outbound File Transfer via SSH, Rsync, or FTP
+  id: b2428d7c-3374-4c82-a9dc-9d8244b6f110
+  status: stable
+  name: Outbound File Transfer via SSH, Rsync, or FTP
+  description: Detects file transfer utilities sending files from temporary, staging, or sensitive directories to remote destinations.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1048/001/
+  - https://attack.mitre.org/techniques/T1048/002/
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_transfer_name:
+      process.name|endswith: [scp, scp.exe, pscp.exe, rsync, sftp, ftp, ftp.exe, ncftpput]
+    selection_staged_content:
+      process.command_line|contains: ['/tmp/', '/dev/shm/', '/var/tmp/', '/etc/', '/var/www/', '.tar.gz', '.tgz', '.zip', '.7z', '.sql', '.dump', "C:\\Users\\Public\\", "C:\\Windows\\Temp\\"]
+    condition: selection_category and selection_transfer_name and selection_staged_content
+  falsepositives: [Authorized secure file transfer, backups, and system administration]
+  level: high
+  tags: [attack.exfiltration, attack.t1048.001, attack.t1048.002]
+  severity: 11
+  mitre_tactic: Exfiltration
+  mitre_tactic_id: TA0010
+  mitre_technique: T1048.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8503'
+  rule_number: 8503
+  title: Exfiltration to Public Cloud Storage, Paste Sites, or Webhooks
+  id: 3eb362c9-44fb-4ceb-a862-07a61e9fa2a8
+  status: stable
+  name: Exfiltration to Public Cloud Storage, Paste Sites, or Webhooks
+  description: Detects command lines referencing common public file transfer, cloud storage, paste, and webhook services, or DNS queries to selected upload services.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/dns_query
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1567/
+  - https://attack.mitre.org/techniques/T1567/001/
+  - https://attack.mitre.org/techniques/T1567/002/
+  - https://attack.mitre.org/techniques/T1567/003/
+  - https://attack.mitre.org/techniques/T1567/004/
+  logsource: {product: any}
+  detection:
+    selection_process_category: {event.category: process}
+    selection_process_destinations:
+      process.command_line|contains: [transfer.sh, file.io, 0x0.st, pastebin.com/api, hastebin.com, discord.com/api/webhooks, hooks.slack.com, api.telegram.org/bot, api.github.com/gists, content.dropboxapi.com, mega.nz, 'rclone copy', 'rclone sync']
+    selection_dns_category: {event.category: dns}
+    selection_dns_destinations:
+      dns.query_name|contains: [transfer.sh, file.io, 0x0.st, pastebin.com, api.telegram.org, content.dropboxapi.com]
+    condition: (selection_process_category and selection_process_destinations) or (selection_dns_category and selection_dns_destinations)
+  falsepositives: [Legitimate use of cloud storage, file transfer services, or collaboration webhooks]
+  level: high
+  tags: [attack.exfiltration, attack.t1567.001, attack.t1567.002, attack.t1567.003, attack.t1567.004]
+  severity: 11
+  mitre_tactic: Exfiltration
+  mitre_tactic_id: TA0010
+  mitre_technique: T1567
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8504'
+  rule_number: 8504
+  title: High-Volume DNS Exfiltration Query Burst
+  id: e916a45e-6237-4a0e-af85-1e0a2e1a4f85
+  status: stable
+  name: High-Volume DNS Exfiltration Query Burst
+  description: Detects at least 25 rapid DNS requests with long encoded labels from the same host, consistent with chunked data exfiltration.
+  references:
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/dns_query
+  - https://github.com/SigmaHQ/sigma
+  - https://github.com/wazuh/wazuh-ruleset
+  - https://attack.mitre.org/techniques/T1048/001/
+  - https://attack.mitre.org/techniques/T1048/003/
+  logsource: {category: dns_query, product: any}
+  detection:
+    selection_category: {event.category: dns}
+    selection_encoded_label:
+      dns.query_name|re: "^[a-zA-Z0-9+/=_-]{32,}\\."
+    condition: selection_category and selection_encoded_label
+  falsepositives: [Legitimate telemetry, content delivery, or application subdomains with long generated labels]
+  level: high
+  tags: [attack.exfiltration, attack.t1048.001, attack.t1048.003]
+  severity: 11
+  mitre_tactic: Exfiltration
+  mitre_tactic_id: TA0010
+  mitre_technique: T1048.003
+  threshold: 25
+  timeframe: 30
+  group_by: [host.name]
+  cooldown: 30

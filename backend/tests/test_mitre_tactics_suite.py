@@ -47,7 +47,7 @@ def test_rules_have_sigma_metadata_and_unique_uuid4_ids():
     for rule in rules:
         assert UUID(rule.id).version == 4
         assert rule.title and rule.status and rule.description
-        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0002", "TA0006", "TA0007"}
+        assert rule.mitre_tactic_id in {"TA0043", "TA0001", "TA0002", "TA0003", "TA0004", "TA0005", "TA0006", "TA0007", "TA0008", "TA0009", "TA0010", "TA0011", "TA0040"}
         assert rule.references and rule.logsource and rule.detection
         assert rule.falsepositives and rule.level
         assert any(tag.startswith("attack.") for tag in rule.tags)
@@ -121,7 +121,7 @@ async def test_credential_attack_correlations_and_success_escalation(redis_store
     rc4 = []
     for _ in range(3):
         rc4.extend(await detection.evaluate(event("authentication", **{"event.code": "4769", "source.ip": "198.51.100.82", "user.name": "analyst", "labels": {"ticket_encryption_type": "0x17", "service_name": "MSSQLSvc/sql.example.test"}})))
-    assert any(alert.rule_id == "3007" for alert in rc4)
+    assert any(alert.rule_id == "1008" for alert in rc4)
 
 
 @pytest.mark.asyncio

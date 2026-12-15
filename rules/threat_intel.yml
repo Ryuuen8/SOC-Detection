@@ -1,0 +1,35 @@
+rules:
+  - rule_id: "9201"
+    rule_number: 9201
+    title: Traffic Involving Known Threat Intelligence IOC IP
+    id: b5f2a214-6be6-4834-a4ae-4a31e84fa56f
+    status: stable
+    name: Traffic Involving Known Threat Intelligence IOC IP
+    description: Network, web, or DNS activity communicated with an IP address present in a loaded threat intelligence feed.
+    references:
+      - https://attack.mitre.org/techniques/T1071/
+      - https://github.com/SigmaHQ/sigma/tree/master/rules/network
+      - https://github.com/wazuh/wazuh-ruleset
+    logsource:
+      category: network
+    detection:
+      source_ioc:
+        event.category: [network, web, dns]
+        enrichment.source_ip.is_ioc: true
+      destination_ioc:
+        event.category: [network, web, dns]
+        enrichment.destination_ip.is_ioc: true
+      condition: source_ioc or destination_ioc
+    falsepositives:
+      - Incorrect or stale threat intelligence feed entries.
+    level: high
+    tags:
+      - attack.command_and_control
+      - attack.t1071
+    severity: 11
+    mitre_tactic: Command and Control
+    mitre_tactic_id: TA0011
+    mitre_technique: T1071
+    threshold: 1
+    cooldown: 60
+    response: notify

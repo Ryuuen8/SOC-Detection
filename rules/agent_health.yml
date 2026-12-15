@@ -1,0 +1,36 @@
+rules:
+  - rule_number: 9101
+    title: Enrolled Agent Disconnected (Heartbeat Timeout)
+    id: 6ea7ec89-035f-4cd3-bac7-dbe99d052671
+    status: stable
+    name: Enrolled Agent Disconnected (Heartbeat Timeout)
+    description: An enrolled agent stopped reporting beyond its configured heartbeat timeout.
+    references:
+      - https://attack.mitre.org/techniques/T1562/001/
+      - https://github.com/SigmaHQ/sigma/tree/master/rules
+      - https://github.com/wazuh/wazuh-ruleset
+    logsource:
+      product: siem
+      service: agent_health
+    detection:
+      selection:
+        event.category: agent
+        event.action: agent_disconnected
+        event.outcome: failure
+      condition: selection
+    falsepositives:
+      - Planned maintenance or temporary network interruption.
+    level: high
+    tags:
+      - attack.defense-evasion
+      - attack.t1562.001
+      - soc.agent-health
+    severity: 11
+    mitre_tactic: Defense Evasion
+    mitre_tactic_id: TA0005
+    mitre_technique: T1562.001
+    threshold: 1
+    group_by:
+      - agent_id
+    response: notify
+    cooldown: 60

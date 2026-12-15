@@ -18,8 +18,6 @@ rules:
       process.command_line|contains:
       - /dev/tcp/
       - /dev/udp/
-      - bash -i
-      - sh -i
       - 'nc -e '
       - 'ncat -e '
       - 'netcat -e '
@@ -134,9 +132,13 @@ rules:
     selection_service_user:
       user.name|in: [www-data, apache, nginx, iis apppool]
     selection_suspicious_child:
-      process.name|contains: [sh, bash, dash, cmd.exe, powershell.exe, pwsh.exe, whoami, id, uname, nc, ncat, python, perl, curl, wget]
+      process.name|contains: ['/bin/sh', '/bin/bash', '/bin/dash', cmd.exe, powershell.exe, pwsh.exe, whoami, id, uname, nc, ncat, python, perl, curl, wget]
+    # Linux normalizers store executable basenames, so match the basename form
+    # of these shell paths without treating every name containing "sh" as a shell.
+    selection_shell_basename:
+      process.name|re: '(?i)^(?:sh|bash|dash)$'
     selection_category: {event.category: process}
-    condition: selection_category and (selection_parent or selection_service_user) and selection_suspicious_child
+    condition: selection_category and (selection_parent or selection_service_user) and (selection_suspicious_child or selection_shell_basename)
   falsepositives:
   - Web application deployment, diagnostics, or authorized incident response activity.
   level: critical

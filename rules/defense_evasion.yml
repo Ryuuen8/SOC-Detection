@@ -1,0 +1,215 @@
+rules:
+- rule_id: '8101'
+  rule_number: 8101
+  title: System and Security Log Clearing
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108101
+  status: stable
+  name: System and Security Log Clearing
+  description: Detects Windows event log clearing and commands that remove or clear common Linux system log files.
+  references:
+  - https://attack.mitre.org/techniques/T1070/001/
+  - https://attack.mitre.org/techniques/T1070/002/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/builtin
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_event: {event.code|in: ['1102', '104']}
+    selection_windows_category: {event.category: process}
+    selection_windows_name: {process.name|endswith: [wevtutil.exe, powershell.exe, pwsh.exe]}
+    selection_windows_command: {process.command_line|contains: [' cl ', clear-log, clear-eventlog, remove-eventlog]}
+    selection_linux_category: {event.category: process}
+    selection_linux_name: {process.name|endswith: [rm, shred, truncate]}
+    selection_linux_command: {process.command_line|contains: ['/var/log/auth.log', '/var/log/syslog', '/var/log/secure', '/var/log/audit/audit.log', '/var/log/wtmp', '/var/log/btmp', '/var/log/lastlog']}
+    condition: selection_event or (selection_windows_category and selection_windows_name and selection_windows_command) or (selection_linux_category and selection_linux_name and selection_linux_command)
+  falsepositives: [Authorized log rotation, system maintenance, or incident response activity.]
+  level: critical
+  tags: [attack.defense_evasion, attack.t1070.001, attack.t1070.002]
+  severity: 15
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1070.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8102'
+  rule_number: 8102
+  title: Shell Command History Tampering
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108102
+  status: stable
+  name: Shell Command History Tampering
+  description: Detects commands that clear, truncate, remove, or disable common shell command history.
+  references:
+  - https://attack.mitre.org/techniques/T1070/003/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_history:
+      process.command_line|contains:
+      - 'history -c'
+      - 'history -w'
+      - 'unset HISTFILE'
+      - 'HISTSIZE=0'
+      - 'HISTFILESIZE=0'
+      - 'ln -sf /dev/null ~/.bash_history'
+      - 'ln -sf /dev/null /root/.bash_history'
+      - 'rm -f ~/.bash_history'
+      - 'rm -rf ~/.bash_history'
+      - '> ~/.bash_history'
+      - Clear-History
+    condition: selection_category and selection_history
+  falsepositives: [User shell cleanup or authorized privacy and maintenance scripts.]
+  level: high
+  tags: [attack.defense_evasion, attack.t1070.003]
+  severity: 11
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1070.003
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8103'
+  rule_number: 8103
+  title: Security Tool, Audit Daemon, or Firewall Impairment
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108103
+  status: stable
+  name: Security Tool, Audit Daemon, or Firewall Impairment
+  description: Detects commands disabling host firewalls, audit collection, endpoint protection, or other security tooling.
+  references:
+  - https://attack.mitre.org/techniques/T1562/001/
+  - https://attack.mitre.org/techniques/T1562/004/
+  - https://attack.mitre.org/techniques/T1686/003/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_linux_command:
+      process.command_line|contains:
+      - 'ufw disable'
+      - 'iptables -F'
+      - 'iptables --flush'
+      - 'systemctl stop auditd'
+      - 'systemctl disable auditd'
+      - 'service auditd stop'
+      - 'auditctl -e 0'
+      - 'setenforce 0'
+      - 'systemctl stop vector'
+      - 'systemctl stop wazuh-agent'
+    selection_windows_tool:
+      process.command_line|contains:
+      - Set-MpPreference
+      - 'netsh advfirewall set allprofiles state off'
+      - 'sc stop WinDefend'
+      - 'sc config WinDefend start= disabled'
+    selection_windows_effect:
+      process.command_line|contains:
+      - DisableRealtimeMonitoring
+      - DisableBehaviorMonitoring
+      - DisableIOAVProtection
+      - ExclusionPath
+      - state off
+      - WinDefend
+    condition: selection_category and (selection_linux_command or (selection_windows_tool and selection_windows_effect))
+  falsepositives: [Authorized endpoint troubleshooting, firewall administration, or security product maintenance.]
+  level: critical
+  tags: [attack.defense_evasion, attack.t1562.001, attack.t1562.004, attack.t1686.003]
+  severity: 15
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1562.001
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8104'
+  rule_number: 8104
+  title: File Timestamp Modification
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108104
+  status: stable
+  name: File Timestamp Modification
+  description: Detects touch commands that copy or explicitly set file timestamps, a behavior associated with timestomping.
+  references:
+  - https://attack.mitre.org/techniques/T1070/006/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: linux}
+  detection:
+    selection_category: {event.category: process}
+    selection_touch: {process.name|endswith: touch, process.command_line|contains: [' -r ', ' --reference=', ' -t ', ' -d ', ' --date=']}
+    condition: selection_category and selection_touch
+  falsepositives: [Legitimate file timestamp preservation or build and packaging activity.]
+  level: medium
+  tags: [attack.defense_evasion, attack.t1070.006]
+  severity: 7
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1070.006
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8105'
+  rule_number: 8105
+  title: Binary Masquerading and Suspicious Staging Path Execution
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108105
+  status: stable
+  name: Binary Masquerading and Suspicious Staging Path Execution
+  description: Detects common Windows system binary names executing outside trusted Windows locations and Linux processes executing from temporary staging paths.
+  references:
+  - https://attack.mitre.org/techniques/T1036/005/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_category: {event.category: process}
+    selection_windows: {host.os: windows, process.name|endswith: [svchost.exe, lsass.exe, csrss.exe, services.exe, explorer.exe]}
+    selection_trusted_windows_path:
+      process.executable|contains:
+      - '\Windows\System32\'
+      - '\Windows\SysWOW64\'
+      - '\Windows\explorer.exe'
+    selection_linux_name_path:
+      process.executable|startswith: ['/tmp/', '/dev/shm/', '/var/tmp/']
+    selection_linux_command_path:
+      process.command_line|startswith: ['/tmp/', '/dev/shm/', '/var/tmp/', './.']
+    condition: selection_category and ((selection_windows and not selection_trusted_windows_path) or selection_linux_name_path or selection_linux_command_path)
+  falsepositives: [Legitimate custom deployments of system utilities or approved software running from temporary directories.]
+  level: high
+  tags: [attack.defense_evasion, attack.t1036.005]
+  severity: 11
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1036.005
+  threshold: 1
+  cooldown: 60
+
+- rule_id: '8106'
+  rule_number: 8106
+  title: Hidden Artifact Creation or AMSI Bypass
+  id: 33a911bb-47f0-4b5c-9201-1a3c68108106
+  status: stable
+  name: Hidden Artifact Creation or AMSI Bypass
+  description: Detects common PowerShell AMSI bypass and script scanning disablement strings, hidden file attributes, and hidden artifacts written into temporary directories.
+  references:
+  - https://attack.mitre.org/techniques/T1564/001/
+  - https://attack.mitre.org/techniques/T1562/001/
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/linux/process_creation
+  - https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation
+  - https://github.com/wazuh/wazuh-ruleset
+  logsource: {category: process_creation, product: any}
+  detection:
+    selection_process: {event.category: process, process.command_line|contains: [AmsiUtils, amsiInitFailed, 'Set-MpPreference -DisableScriptScanning', 'attrib +h +s']}
+    selection_file: {event.category: file, file.path|contains: ['/tmp/.', '/dev/shm/.', '/var/tmp/.']}
+    condition: selection_process or selection_file
+  falsepositives: [Authorized PowerShell diagnostics, privacy tools, or applications that create hidden temporary files.]
+  level: high
+  tags: [attack.defense_evasion, attack.t1564.001, attack.t1562.001]
+  severity: 11
+  mitre_tactic: Defense Evasion
+  mitre_tactic_id: TA0005
+  mitre_technique: T1564.001
+  threshold: 1
+  cooldown: 60
