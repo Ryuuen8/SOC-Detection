@@ -8,9 +8,12 @@ import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from uuid import uuid4
 
 import redis.asyncio as redis
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.alerts.store import backfill_agents, ensure_bootstrap_key, events_for_alert, init_db, list_alerts, prune_events, search_events
@@ -19,7 +22,9 @@ from app.api.auth import router as auth_router
 from app.api.intel import router as intel_router
 from app.api.alerts import router as alerts_router
 from app.api.forensics import router as forensics_router
-from app.core.security import ApiKeyPrincipal, enforce_ingest_rate_limit, require_admin, require_agent_read
+from app.api.ueba import router as ueba_router
+from app.api.soar import reports_router as reports_router, router as soar_router
+from app.core.security import ApiKeyPrincipal, enforce_api_rate_limit, enforce_ingest_rate_limit, require_admin, require_agent_read
 from app.engine.correlator import Correlator
 from app.engine.registry import RuleRegistry
 from app.engine.staleness import run_staleness_scanner
@@ -32,12 +37,54 @@ logger = logging.getLogger("siem.api")
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 SYSLOG_HOST = os.getenv("SYSLOG_HOST", "0.0.0.0")
 SYSLOG_PORT = int(os.getenv("SYSLOG_PORT", "514"))
-MAX_PAYLOAD_BYTES = int(os.getenv("MAX_PAYLOAD_BYTES", "1048576"))
+MAX_PAYLOAD_BYTES = max(1, int(os.getenv("MAX_PAYLOAD_BYTES", str(5 * 1024 * 1024))))
+MAX_BATCH_EVENTS = max(1, int(os.getenv("MAX_BATCH_EVENTS", "500")))
 STREAM_WORKERS = max(1, int(os.getenv("STREAM_WORKERS", "2")))
 EVENT_RETENTION_DAYS = max(1, int(os.getenv("EVENT_RETENTION_DAYS", "30")))
 RETENTION_SWEEP_SECONDS = max(60, int(os.getenv("RETENTION_SWEEP_SECONDS", "86400")))
 ALLOWLIST = [entry.strip() for entry in os.getenv("SIEM_ALLOWLIST", "").split(",") if entry.strip()]
+def _allowed_origins() -> list[str]:
+    configured = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000")
+    origins = [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    if not origins or "*" in origins:
+        raise ValueError("ALLOWED_ORIGINS must contain explicit browser origins and cannot include '*'")
+    for origin in origins:
+        parsed = urlsplit(origin)
+        try:
+            parsed.port
+            valid = (
+                parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+                and parsed.hostname != "*" and parsed.username is None and parsed.password is None
+                and not parsed.path and not parsed.query and not parsed.fragment
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(f"Invalid browser origin in ALLOWED_ORIGINS: {origin!r}")
+    return origins
+
+
+ALLOWED_ORIGINS = _allowed_origins()
 RAW_EVENT_STREAM = "stream:raw_events"
+SENSITIVE_QUERY_KEYS = {
+    "access_token", "api_key", "apikey", "auth", "authorization", "client_secret",
+    "code", "credential", "id_token", "key", "password", "passwd", "refresh_token",
+    "secret", "token",
+}
+
+
+def _telemetry_request_path(request: Request) -> str:
+    query = []
+    for name, value in parse_qsl(request.url.query, keep_blank_values=True):
+        normalized = name.casefold().replace("-", "_")
+        sensitive = (
+            normalized in SENSITIVE_QUERY_KEYS
+            or normalized.endswith(("_token", "_key", "_secret", "_password", "_credential"))
+            or normalized.startswith(("token_", "key_", "secret_", "password_"))
+        )
+        query.append((name, "[REDACTED]" if sensitive else value))
+    encoded_query = urlencode(query)
+    return request.url.path + (f"?{encoded_query}" if encoded_query else "")
 
 
 class PayloadSizeLimitMiddleware:
@@ -54,7 +101,7 @@ class PayloadSizeLimitMiddleware:
         if declared_size:
             try:
                 if int(declared_size) > self.max_bytes:
-                    await self._too_large(send)
+                    await self._too_large(send, scope.get("path", ""))
                     return
             except ValueError:
                 pass
@@ -67,7 +114,7 @@ class PayloadSizeLimitMiddleware:
                 break
             body.extend(message.get("body", b""))
             if len(body) > self.max_bytes:
-                await self._too_large(send)
+                await self._too_large(send, scope.get("path", ""))
                 return
             if not message.get("more_body", False):
                 break
@@ -85,9 +132,23 @@ class PayloadSizeLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
     @staticmethod
-    async def _too_large(send: Callable) -> None:
-        body = b'{"detail":"Payload exceeds configured maximum size"}'
-        await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+    async def _too_large(send: Callable, path: str) -> None:
+        request_id = str(uuid4())
+        body = json.dumps({
+            "detail": "Payload exceeds configured maximum size",
+            "request_id": request_id,
+        }, separators=(",", ":")).encode()
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (b"referrer-policy", b"strict-origin-when-cross-origin"),
+            (b"x-request-id", request_id.encode()),
+        ]
+        if path.startswith("/api/v1/auth/") or "/keys/" in path or path == "/api/v1/agents":
+            headers.append((b"cache-control", b"no-store"))
+        await send({"type": "http.response.start", "status": 413, "headers": headers})
         await send({"type": "http.response.body", "body": body})
 
 
@@ -152,14 +213,60 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SOC Detection Platform API", description="Durable event ingestion, normalization, correlation, and alert API", version="2.0.0", lifespan=lifespan)
-app.include_router(agents_router)
-app.include_router(agent_groups_router)
-app.include_router(agent_config_router)
-app.include_router(auth_router)
-app.include_router(intel_router)
+app.include_router(agent_groups_router, dependencies=[Depends(enforce_api_rate_limit)])
+app.include_router(agent_config_router, dependencies=[Depends(enforce_api_rate_limit)])
+app.include_router(agents_router, dependencies=[Depends(enforce_api_rate_limit)])
+app.include_router(auth_router, dependencies=[Depends(enforce_api_rate_limit)])
+app.include_router(intel_router, dependencies=[Depends(enforce_api_rate_limit)])
 app.include_router(alerts_router)
 app.include_router(forensics_router)
+app.include_router(ueba_router)
+app.include_router(soar_router)
+app.include_router(reports_router)
 app.add_middleware(PayloadSizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID"],
+    expose_headers=["Retry-After", "X-Request-ID"],
+)
+
+
+def _secure_response(response, path: str, request_id: str):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Request-ID"] = request_id
+    if path.startswith("/api/v1/auth/") or "/keys/" in path or path == "/api/v1/agents":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.middleware("http")
+async def apply_security_headers(request: Request, call_next: Callable):
+    request_id = str(uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    request_id = response.headers.get("X-Request-ID", request_id)
+    request.state.request_id = request_id
+    return _secure_response(response, request.url.path, request_id)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", str(uuid4()))
+    logger.error(
+        "Unhandled request failure request_id=%s",
+        request_id,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    response = JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "request_id": request_id},
+    )
+    return _secure_response(response, request.url.path, request_id)
 
 
 @app.middleware("http")
@@ -167,12 +274,16 @@ async def publish_web_access_events(request: Request, call_next: Callable):
     response = await call_next(request)
     client = getattr(request.app.state, "redis", None)
     if client is not None:
-        path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         event = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "host": {"name": socket.gethostname()},
             "source": {"ip": request.client.host if request.client else None},
-            "http": {"method": request.method, "path": path, "status_code": response.status_code, "user_agent": request.headers.get("user-agent")},
+            "http": {
+                "method": request.method,
+                "path": _telemetry_request_path(request),
+                "status_code": response.status_code,
+                "user_agent": request.headers.get("user-agent"),
+            },
             "event": {"category": "web", "outcome": "failure" if response.status_code >= 400 else "success", "action": "http_access_response"},
         }
         envelope = {
@@ -205,12 +316,23 @@ async def ingest(request: Request, principal: ApiKeyPrincipal = Depends(enforce_
     events = payload if batch else [payload]
     if not events or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=400, detail="Request body must be a JSON object or a non-empty array of JSON objects")
+    if batch and len(events) > MAX_BATCH_EVENTS:
+        raise HTTPException(status_code=413, detail=f"Batch exceeds the {MAX_BATCH_EVENTS}-event limit")
     remote_ip = request.client.host if request.client else None
     received_at = datetime.now(timezone.utc).isoformat()
-    stream_ids = []
-    for event in events:
-        envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": received_at, "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": json.dumps(event, separators=(",", ":"))}
-        stream_ids.append(await request.app.state.redis.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))}))
+    redis_client = request.app.state.redis
+    pipeline_factory = getattr(redis_client, "pipeline", None)
+    if callable(pipeline_factory):
+        pipeline = pipeline_factory(transaction=False)
+        for event in events:
+            envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": received_at, "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": json.dumps(event, separators=(",", ":"))}
+            pipeline.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))})
+        stream_ids = await pipeline.execute()
+    else:
+        stream_ids = []
+        for event in events:
+            envelope = {"transport": "http", "peer_ip": remote_ip, "received_at": received_at, "agent_id": principal.agent_id, "source_name": principal.source_name, "raw": json.dumps(event, separators=(",", ":"))}
+            stream_ids.append(await redis_client.xadd(RAW_EVENT_STREAM, {"payload": json.dumps(envelope, separators=(",", ":"))}))
     if principal.agent_id:
         report = next((event for event in reversed(events) if isinstance(event, dict)), {})
         host = report.get("host") if isinstance(report.get("host"), dict) else {}
@@ -219,8 +341,8 @@ async def ingest(request: Request, principal: ApiKeyPrincipal = Depends(enforce_
             "os_version": host.get("os_version"), "agent_version": report.get("agent_version"),
             "architecture": host.get("architecture"),
         }
-        await enqueue_heartbeat(request.app.state.redis, principal.agent_id, metadata)
-        await request.app.state.redis.delete(f"agent:disconnected_alerted:{principal.agent_id}")
+        await enqueue_heartbeat(redis_client, principal.agent_id, metadata)
+        await redis_client.delete(f"agent:disconnected_alerted:{principal.agent_id}")
     return {"status": "accepted", "stream_id": stream_ids[0]} if not batch else {"status": "accepted", "count": len(stream_ids), "stream_ids": stream_ids}
 
 

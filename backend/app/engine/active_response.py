@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import uuid
 from datetime import datetime, timezone
@@ -71,6 +72,8 @@ def task_payload(row: AgentTaskRow) -> dict[str, Any]:
 
 
 async def dispatch_task(redis_client: Any, *, agent_id: str, action: str, parameters: dict[str, Any], alert_id: str | None = None) -> AgentTaskRow:
+    if os.getenv("ALLOW_ACTIVE_RESPONSE", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=403, detail="Active response is disabled by configuration")
     normalized = validate_action(action, parameters)
     async with SessionLocal() as session:
         agent = await session.get(AgentRow, agent_id)

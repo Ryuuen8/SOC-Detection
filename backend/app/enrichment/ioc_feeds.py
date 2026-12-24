@@ -7,11 +7,24 @@ import json
 import os
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 FEODO_URL = "https://feodotracker.abuse.ch/downloads/ipblocklist.csv"
 THREATFOX_URL = "https://threatfox-api.abuse.ch/api/v1/"
+
+
+def _validated_feed_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        valid = parsed.scheme.lower() == "https" and bool(parsed.hostname) and parsed.username is None and parsed.password is None
+        parsed.port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("Remote IOC feeds must use an absolute HTTPS URL without embedded credentials")
+    return value
 
 
 def _metadata(ip: str, *, feed: str, threat_type: str = "malicious", malware_family: str | None = None, confidence: int | None = None, tags: list[str] | None = None) -> dict[str, Any]:
@@ -113,9 +126,9 @@ async def sync_feed(redis_client: Any, source: str, custom_path: str | None = No
         if not path:
             raise ValueError("Set CUSTOM_IOC_FEED_PATH or pass a custom feed path")
         return await import_rows(redis_client, _parse_custom_file(path), "custom")
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
         if source == "feodo":
-            response = await client.get(FEODO_URL)
+            response = await client.get(_validated_feed_url(FEODO_URL))
             response.raise_for_status()
             feed_text = "\n".join(line for line in response.text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
             rows = list(csv.DictReader(io.StringIO(feed_text)))
@@ -124,7 +137,7 @@ async def sync_feed(redis_client: Any, source: str, custom_path: str | None = No
             auth_key = os.getenv("THREATFOX_AUTH_KEY", "")
             if not auth_key:
                 raise ValueError("Set THREATFOX_AUTH_KEY to sync ThreatFox")
-            response = await client.post(THREATFOX_URL, headers={"Auth-Key": auth_key}, json={"query": "get_iocs", "days": 7})
+            response = await client.post(_validated_feed_url(THREATFOX_URL), headers={"Auth-Key": auth_key}, json={"query": "get_iocs", "days": 7})
             response.raise_for_status()
             payload = response.json()
             if payload.get("query_status") != "ok":

@@ -7,7 +7,7 @@ import os
 from sqlalchemy import select
 import redis.asyncio as redis
 
-from app.alerts.store import AgentRow, SessionLocal, create_agent_record, create_api_key_record, engine, init_db, list_api_keys, remove_agent_record, revoke_api_keys, rotate_api_key
+from app.alerts.store import AgentRow, SessionLocal, create_agent_record, create_api_key_record, engine, init_db, list_api_keys, prune_events, remove_agent_record, revoke_api_keys, rotate_api_key
 from app.api.agents import derive_status
 from app.enrichment.ioc_feeds import add_ioc, list_iocs, sync_feed
 
@@ -47,11 +47,27 @@ def build_parser() -> argparse.ArgumentParser:
     sync_iocs = commands.add_parser("sync-iocs", help="Import custom or Abuse.ch IOC feeds")
     sync_iocs.add_argument("--source", choices=("custom", "feodo", "threatfox"), default="custom")
     sync_iocs.add_argument("--path", help="Local custom JSON/CSV path; defaults to CUSTOM_IOC_FEED_PATH")
+    prune = commands.add_parser("prune-events", help="Delete normalized events older than the retention window")
+    prune.add_argument("--days", type=_positive_days, default=30, help="Retention period in days (default: 30)")
     return parser
 
 
+def _positive_days(value: str) -> int:
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("days must be a positive integer") from exc
+    if days < 1:
+        raise argparse.ArgumentTypeError("days must be a positive integer")
+    return days
+
+
 async def _run(args: argparse.Namespace) -> None:
-    if args.command == "create-key":
+    if args.command == "prune-events":
+        await init_db()
+        count = await prune_events(args.days)
+        print(f"Pruned {count} normalized event(s) older than {args.days} day(s); alert records were retained.")
+    elif args.command == "create-key":
         await init_db()
         key = await create_api_key_record(args.agent_id, args.source_name, args.admin, principal_type="collector")
         print(f"API key (shown once): {key}")

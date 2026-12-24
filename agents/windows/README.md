@@ -38,3 +38,27 @@ Rule numbering note: the requested mapping “3002 AD Enumeration” does not ma
 ## Configuration and operations
 
 The template uses Vector's native Windows Event Log source for Security, Sysmon, Windows PowerShell, and Microsoft-Windows-PowerShell/Operational (the operational channel used for PowerShell script block event 4104), followed by a VRL remap transform. It stores source checkpoints and the HTTP sink buffer under `C:\ProgramData\Vector\data`. The service runs as LocalSystem by default, allowing Security channel access and write access to this directory; the installer restricts the API key config file to LocalSystem and Administrators. The SIEM host must allow inbound TCP on the selected port (8000 by default); Docker Compose publishes port `8000` on the host. For remote or untrusted networks, terminate TLS in a trusted reverse proxy and configure the agent URI accordingly.
+
+## Native SignalScope .NET 8 service
+
+The `SignalScope.Agent` worker is a separate native service project. Enroll an agent using an
+admin API key, then configure the returned one-time collector key in
+`SignalScope.Agent\appsettings.json` (`ApiUrl`, `AgentId`, `ApiKey`,
+`HeartbeatIntervalSeconds`, and `AllowActiveResponse`). Keep `AllowActiveResponse` false until
+your endpoint response policy has been reviewed.
+
+Build and register the service from an elevated PowerShell session:
+
+```powershell
+dotnet publish .\SignalScope.Agent\SignalScope.Agent.csproj -c Release -r win-x64 --self-contained false
+sc.exe create SignalScopeAgent binPath= "`"$PWD\SignalScope.Agent\bin\Release\net8.0-windows\win-x64\publish\SignalScope.Agent.exe`"" start= auto
+sc.exe start SignalScopeAgent
+```
+
+The worker watches Security and Sysmon Operational events, persists events to SQLite under
+`C:\ProgramData\SignalScope`, sends inventory heartbeats, polls the effective configuration
+using its returned ETag, and uploads buffered event batches. Without Sysmon, Security log
+events remain available but Sysmon-specific process, network, file, process-access, and DNS
+events will not be collected. The default dry-run validates and acknowledges allowlisted
+actions without changing the firewall or terminating a process. Only enable active response
+after approving the policy and service account permissions.

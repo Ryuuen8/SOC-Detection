@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, unquote_plus
 
-from app.engine.registry import DEFAULT_RULES_DIR, RuleRegistry
+from app.engine.registry import DEFAULT_RULES_DIR, RuleRegistry, compile_rule_metadata
 from app.engine.tool_identifier import identify_tool
 from app.schemas.events import Alert, SecurityEvent
+from app.ueba.baseline import analyze_event, record_alert_risk, rollback_alert_risk
 
 RULES_PATH = DEFAULT_RULES_DIR
 ALERT_OUTBOX = "stream:alerts_outbox"
@@ -47,17 +48,37 @@ return 1
 
 def load_rules(path: str | Path | None = None) -> list[dict[str, Any]]:
     registry = RuleRegistry(path)
-    return [rule.model_dump() for rule in registry._read_files()]
+    registry._publish_rules(registry._read_files())
+    return registry.engine_rules
 
 
 class Correlator:
     def __init__(self, redis: Any, rules: list[dict[str, Any]] | None = None, allowlist: list[str] | None = None):
         self.redis = redis
-        self.rules = rules if rules is not None else load_rules()
         self.allowlist = [ipaddress.ip_network(value, strict=False) for value in (allowlist or [])]
+        self.set_rules(rules if rules is not None else load_rules())
 
     def set_rules(self, rules: list[dict[str, Any]]) -> None:
         self.rules = list(rules)
+        for rule in self.rules:
+            if "_compiled_regexes" not in rule or "_compiled_field_specs" not in rule:
+                rule.update(compile_rule_metadata(rule))
+            rule["_compiled_allowlist"] = tuple(
+                ipaddress.ip_network(value, strict=False) for value in rule.get("allowlist", [])
+            )
+        self._detection_rules = [
+            rule for rule in self.rules
+            if not rule.get("correlation_window") and not rule.get("correlation_type")
+        ]
+        self._success_rules = [rule for rule in self.rules if rule.get("correlation_window")]
+        self._rules_by_id = {str(rule.get("rule_id")): rule for rule in self.rules}
+        self._rules_by_correlation_type = {
+            rule.get("correlation_type"): rule for rule in self.rules if rule.get("correlation_type")
+        }
+        self._tactics_by_rule = {
+            str(rule.get("rule_id")): rule.get("_normalized_tactic") or self._tactic_tag(rule.get("mitre_tactic", ""))
+            for rule in self.rules
+        }
 
     def _allowed(self, ip: str | None) -> bool:
         if not ip:
@@ -75,13 +96,26 @@ class Correlator:
         return [f"siem:recent:ip:{event.source.ip}" if event.source.ip else "", f"siem:recent:user:{event.user.name}" if event.user.name else ""]
 
     @staticmethod
-    def _matches(event: SecurityEvent, selection: dict[str, Any]) -> bool:
+    def _matches(
+        event: SecurityEvent,
+        selection: dict[str, Any],
+        compiled_regexes: dict[str, re.Pattern[str]] | None = None,
+        field_specs: dict[str, tuple[str, frozenset[str]]] | None = None,
+    ) -> bool:
         if isinstance(selection, list):
-            return any(Correlator._matches(event, item) for item in selection if isinstance(item, dict))
+            return any(
+                Correlator._matches(event, item, compiled_regexes, field_specs)
+                for item in selection if isinstance(item, dict)
+            )
         modifiers_supported = {"contains", "startswith", "endswith", "re", "regex", "all", "in", "exists"}
         for field_spec, expected in selection.items():
-            parts = field_spec.split("|")
-            field, modifiers = parts[0], set(parts[1:])
+            prepared = (field_specs or {}).get(field_spec)
+            if prepared:
+                field, prepared_modifiers = prepared
+                modifiers = set(prepared_modifiers)
+            else:
+                parts = field_spec.split("|")
+                field, modifiers = parts[0], set(parts[1:])
             value = event.field_value(field)
             if isinstance(expected, dict):
                 modifiers.update(key for key in expected if key in modifiers_supported)
@@ -117,7 +151,10 @@ class Correlator:
                         texts.extend(decoded for text in prior for decoded in (unquote(text), unquote_plus(text)) if decoded not in texts)
                 for text in texts:
                     if "re" in modifiers or "regex" in modifiers:
-                        if re.search(candidate, text) is not None:
+                        compiled = (compiled_regexes or {}).get(candidate)
+                        if compiled is None:
+                            compiled = re.compile(candidate)
+                        if compiled.search(text) is not None:
                             return True
                     elif "contains" in modifiers:
                         if candidate.lower() in text.lower():
@@ -142,26 +179,47 @@ class Correlator:
 
     @classmethod
     def _rule_matches(cls, event: SecurityEvent, rule: dict[str, Any]) -> bool:
+        compiled_regexes = rule.get("_compiled_regexes")
+        field_specs = rule.get("_compiled_field_specs")
         if rule.get("_variant"):
-            return cls._matches(event, rule.get("selection", {}))
+            return cls._matches(event, rule.get("selection", {}), compiled_regexes, field_specs)
         detection = rule.get("detection") or {}
         condition = detection.get("condition", rule.get("condition"))
         selectors = {key: value for key, value in detection.items() if key != "condition"}
         if not selectors:
-            return cls._matches(event, rule.get("selection", {}))
-        matched = {name: cls._matches(event, selector) for name, selector in selectors.items()}
+            return cls._matches(event, rule.get("selection", {}), compiled_regexes, field_specs)
+        matched = {
+            name: cls._matches(event, selector, compiled_regexes, field_specs)
+            for name, selector in selectors.items()
+        }
         if isinstance(condition, list):
-            return any(cls._eval_condition(event, selectors, str(item)) for item in condition)
+            return any(
+                cls._eval_condition(event, selectors, str(item), matched, compiled_regexes, field_specs)
+                for item in condition
+            )
         if not condition:
             return matched.get("selection", False)
-        return cls._eval_condition(event, selectors, str(condition))
+        return cls._eval_condition(event, selectors, str(condition), matched, compiled_regexes, field_specs)
 
     @classmethod
-    def _eval_condition(cls, event: SecurityEvent, selectors: dict[str, Any], expression: str) -> bool:
+    def _eval_condition(
+        cls,
+        event: SecurityEvent,
+        selectors: dict[str, Any],
+        expression: str,
+        matched: dict[str, bool] | None = None,
+        compiled_regexes: dict[str, re.Pattern[str]] | None = None,
+        field_specs: dict[str, tuple[str, frozenset[str]]] | None = None,
+    ) -> bool:
         tokens = re.findall(r"\(|\)|\band\b|\bor\b|\bnot\b|[A-Za-z_][A-Za-z0-9_*]*", expression, re.I)
         if not tokens:
             return False
         position = 0
+
+        def selector_matches(name: str) -> bool:
+            if matched is not None and name in matched:
+                return matched[name]
+            return cls._matches(event, selectors[name], compiled_regexes, field_specs)
 
         def atom() -> bool:
             nonlocal position
@@ -183,11 +241,11 @@ class Correlator:
                 pattern = tokens[position] if position < len(tokens) else "*"
                 position += bool(position < len(tokens))
                 names = list(selectors) if pattern == "them" else [name for name in selectors if pattern.endswith("*") and name.startswith(pattern[:-1])]
-                values = [cls._matches(event, selectors[name]) for name in names]
+                values = [selector_matches(name) for name in names]
                 return bool(values) and (all(values) if token.lower() == "all" else any(values))
             if token not in selectors:
                 raise ValueError(f"Unknown selector {token!r} in detection condition")
-            return cls._matches(event, selectors[token])
+            return selector_matches(token)
 
         def parse_and() -> bool:
             nonlocal position
@@ -218,6 +276,7 @@ class Correlator:
         ip = event.source.ip
         if self._allowed(ip):
             return []
+        await analyze_event(self.redis, event)
         alerts: list[Alert] = []
         now = event.timestamp.timestamp()
         # Keep failed authentication attempts per source for Rule 4005's success-after-failures branch.
@@ -237,7 +296,7 @@ class Correlator:
                     if await self._emit_alert(alert, f"siem:cooldown:4005:failures:{event.source.ip}", 300, ids, []):
                         alerts.append(alert)
         # A successful login is elevated when the same source or account breached a rule recently.
-        success_rules = [r for r in rules if r.get("correlation_window") and self._rule_matches(event, r)]
+        success_rules = [r for r in self._success_rules if self._rule_matches(event, r)]
         if success_rules:
             keys = [f"siem:recent:{key}:{value}" for key, value in (("ip", ip), ("user", event.user.name)) if value]
             matched = []
@@ -250,14 +309,10 @@ class Correlator:
                 alert = self._alert(rule, event, matched_ids)
                 if await self._emit_alert(alert, dedup, int(rule.get("cooldown") or rule["correlation_window"]), [], []):
                     alerts.append(alert)
-        for rule in rules:
-            # Correlation-only rules are emitted by their parent detection flow.
-            if rule.get("correlation_window") or rule.get("correlation_type"):
-                continue
+        for rule in self._detection_rules:
             if rule.get("allowlist"):
-                rule_networks = [ipaddress.ip_network(value, strict=False) for value in rule["allowlist"]]
                 try:
-                    if ip and any(ipaddress.ip_address(ip) in network for network in rule_networks):
+                    if ip and any(ipaddress.ip_address(ip) in network for network in rule["_compiled_allowlist"]):
                         continue
                 except ValueError:
                     pass
@@ -324,7 +379,7 @@ class Correlator:
                             recent = await self.redis.smembers(f"siem:chain:{ip}")
                             chain_ids = {v.decode() if isinstance(v, bytes) else str(v) for v in recent}
                             if chain_ids.intersection({"2001", "2002", "2003", "2004"}):
-                                chain_rule = next((r for r in rules if r.get("correlation_type") == "recon_to_bruteforce"), None)
+                                chain_rule = self._rules_by_correlation_type.get("recon_to_bruteforce")
                                 if chain_rule:
                                     chain_alert = self._alert(chain_rule, event, ids[-100:])
                                     chain_key = f"siem:cooldown:{chain_rule['rule_id']}:{ip}"
@@ -336,7 +391,7 @@ class Correlator:
                 # Operational health notifications do not represent ATT&CK activity.
                 if event.event_category == "agent":
                     continue
-                tactic = self._tactic_tag(alert.mitre_tactic)
+                tactic = self._tactics_by_rule.get(str(alert.rule_id), self._tactic_tag(alert.mitre_tactic))
                 entity_keys = [f"siem:killchain:ip:{alert.source_ip}" for _ in [0] if alert.source_ip]
                 entity_keys += [f"siem:killchain:host:{alert.host_name}" for _ in [0] if alert.host_name]
                 for entity_key in entity_keys:
@@ -347,11 +402,14 @@ class Correlator:
                     parsed = [str(item).split("|", 2) for item in chain_events]
                     tactics = {item[0] for item in parsed if len(item) == 3}
                     if len(tactics) >= 2:
-                        chain_rule = next((item for item in rules if str(item.get("rule_id")) == "9001" or item.get("correlation_type") == "cross_tactic"), None)
+                        chain_rule = self._rules_by_id.get("9001") or self._rules_by_correlation_type.get("cross_tactic")
                         if chain_rule:
                             ids = list(dict.fromkeys(item[2] for item in parsed if len(item) == 3))[-100:]
                             rule_ids = list(dict.fromkeys(item[1] for item in parsed if len(item) == 3))
-                            techniques = list(dict.fromkeys(str(r.get("mitre_technique")) for r in rules if str(r.get("rule_id")) in rule_ids))
+                            techniques = list(dict.fromkeys(
+                                str(self._rules_by_id[rule_id].get("mitre_technique"))
+                                for rule_id in rule_ids if rule_id in self._rules_by_id
+                            ))
                             ordered_tactics = [tactic for tactic in TRACKED_KILL_CHAIN_TACTICS if tactic in tactics]
                             ordered_tactics.extend(sorted(tactics.difference(ordered_tactics)))
                             cross_alert = Alert(rule_id="9001", rule_number=9001, detected_tool=identify_tool(event), rule_uuid=chain_rule.get("id"), rule_name=chain_rule.get("name", "Cross-Tactic Kill Chain"), severity=15, description=f"Activity associated with {', '.join(ordered_tactics)} occurred on one entity within 30 minutes.", mitre_tactic="Multiple Tactics", mitre_technique="Cross-Tactic Correlation", matched_events=ids, correlated_rule_ids=rule_ids, mitre_techniques=techniques, source_ip=alert.source_ip, host_name=alert.host_name, user_name=alert.user_name, response={"action": "notify"}, enrichment=alert.enrichment, ioc_matched=alert.ioc_matched)
@@ -368,7 +426,26 @@ class Correlator:
     async def _emit_alert(self, alert: Alert, cooldown_key: str, cooldown: int, matched_ids: list[str], recent_keys: list[str]) -> bool:
         recent_keys = list(recent_keys[:2])
         recent_keys.extend([""] * (2 - len(recent_keys)))
-        emitted = await self.redis.eval(EMIT_ALERT_SCRIPT, 4, cooldown_key, ALERT_OUTBOX, *recent_keys, alert.model_dump_json(), cooldown, 900, json.dumps(matched_ids))
+        if alert.mitre_tactic != "Agent Health":
+            scores = await record_alert_risk(self.redis, alert)
+            if scores:
+                ueba = dict(alert.ueba or {})
+                ueba["risk_by_entity"] = scores
+                entity_type = ueba.get("risk_entity_type")
+                if entity_type not in scores:
+                    entity_type = "user" if "user" in scores else "host"
+                    ueba["risk_entity_type"] = entity_type
+                    ueba["risk_entity_id"] = alert.user_name if entity_type == "user" else alert.host_name
+                ueba["risk_score"] = scores[entity_type]
+                alert.ueba = ueba
+        try:
+            emitted = await self.redis.eval(EMIT_ALERT_SCRIPT, 4, cooldown_key, ALERT_OUTBOX, *recent_keys, alert.model_dump_json(), cooldown, 900, json.dumps(matched_ids))
+        except Exception:
+            if alert.mitre_tactic != "Agent Health":
+                await rollback_alert_risk(self.redis, alert)
+            raise
+        if not int(emitted) and alert.mitre_tactic != "Agent Health":
+            await rollback_alert_risk(self.redis, alert)
         return bool(int(emitted))
 
     @staticmethod
@@ -385,5 +462,5 @@ class Correlator:
             details = enrichment.get("source_ip") if (enrichment.get("source_ip") or {}).get("is_ioc") else enrichment.get("destination_ip", {})
             detected_tool = details.get("malware_family") or "threat-intel-ioc"
         else:
-            detected_tool = identify_tool(event)
-        return Alert(rule_id=rule_id, rule_number=int(rule_id) if rule_id.isdigit() else None, detected_tool=detected_tool, rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=severity, description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response, enrichment=enrichment, ioc_matched=ioc_matched)
+            detected_tool = rule.get("tool_identifier") or identify_tool(event)
+        return Alert(rule_id=rule_id, rule_number=int(rule_id) if rule_id.isdigit() else None, detected_tool=detected_tool, rule_uuid=rule.get("id"), references=list(rule.get("references", [])), rule_name=rule["name"], severity=severity, description=rule.get("description", ""), mitre_tactic=rule.get("mitre_tactic", "Credential Access"), mitre_technique=rule.get("mitre_technique", "T1110"), matched_events=matched, source_ip=event.source.ip, host_name=event.host.name, user_name=event.user.name, response=response, enrichment=enrichment, ueba=dict(event.ueba or {}), ioc_matched=ioc_matched)

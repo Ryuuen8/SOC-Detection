@@ -2,7 +2,7 @@
   "realm": "soc-platform",
   "enabled": true,
   "displayName": "SignalScope SOC Platform",
-  "sslRequired": "none",
+  "sslRequired": "external",
   "accessTokenLifespan": 300,
   "roles": {
     "realm": [
@@ -63,7 +63,8 @@
       "enabled": true,
       "email": "admin@localhost",
       "emailVerified": true,
-      "credentials": [{ "type": "password", "value": "admin123", "temporary": false }],
+      "credentials": [{ "type": "password", "value": "admin123", "temporary": true }],
+      "requiredActions": ["UPDATE_PASSWORD"],
       "realmRoles": ["soc-admin", "soc-operator", "soc-analyst"]
     },
     {
@@ -71,7 +72,8 @@
       "enabled": true,
       "email": "analyst@localhost",
       "emailVerified": true,
-      "credentials": [{ "type": "password", "value": "analyst123", "temporary": false }],
+      "credentials": [{ "type": "password", "value": "analyst123", "temporary": true }],
+      "requiredActions": ["UPDATE_PASSWORD"],
       "realmRoles": ["soc-analyst"]
     }
   ]

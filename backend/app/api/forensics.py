@@ -21,6 +21,10 @@ def _utc(value):
 
 @router.get("/alerts/{alert_id}/context")
 async def alert_context(alert_id: str, request: Request, window_minutes: int = Query(5, ge=1, le=60), _: ApiKeyPrincipal = Depends(require_soc_read)) -> dict[str, Any]:
+    return await build_alert_context(alert_id, request.app.state.redis, window_minutes)
+
+
+async def build_alert_context(alert_id: str, redis_client: Any, window_minutes: int = 5) -> dict[str, Any]:
     async with SessionLocal() as session:
         alert = await session.get(AlertRow, alert_id)
         if alert is None:
@@ -65,10 +69,13 @@ async def alert_context(alert_id: str, request: Request, window_minutes: int = Q
     peers = []
     for (ip, _), peer in peer_map.items():
         try:
-            intel = await classify_and_enrich_ip(ip, request.app.state.redis)
+            intel = await classify_and_enrich_ip(ip, redis_client)
         except Exception:
             intel = {}
-        peers.append({**peer, "reputation": intel.get("reputation"), "is_ioc": intel.get("is_ioc", False), "scope": intel.get("scope")})
+        peers.append({**peer, **{key: intel.get(key) for key in (
+            "reputation", "is_ioc", "scope", "country_code", "country_name",
+            "city", "asn", "asn_org", "enrichment_source",
+        )}})
     return {"alert": _alert_model(alert).model_dump(mode="json"), "window": {"start": start.isoformat(), "end": end.isoformat()}, "timeline": timeline, "process_tree": roots, "network_peers": peers}
 
 

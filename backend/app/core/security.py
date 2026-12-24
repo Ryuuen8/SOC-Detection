@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import time
 import uuid
+from math import ceil
 
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -18,8 +21,15 @@ def _rate_limit_per_minute() -> int:
 
 RATE_LIMIT_PER_MINUTE = _rate_limit_per_minute()
 RATE_WINDOW_MS = 60_000
+logger = logging.getLogger("siem.security")
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 BEARER_SCHEME = HTTPBearer(auto_error=False)
+_API_RATE_LIMIT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+return {count, redis.call('PTTL', KEYS[1])}
+"""
+_LOCAL_RATE_BUCKETS: dict[str, tuple[int, float]] = {}
 
 
 ApiKeyPrincipal = Principal
@@ -80,6 +90,53 @@ async def enforce_ingest_rate_limit(request: Request, principal: ApiKeyPrincipal
         retry_after = int(result[1])
         raise HTTPException(status_code=429, detail="Ingestion rate limit exceeded", headers={"Retry-After": str(retry_after)})
     return principal
+
+
+def _api_rate_policy(path: str) -> tuple[str, str, int]:
+    if path.startswith("/api/v1/auth/"):
+        return "auth", "AUTH_RATE_LIMIT_PER_MIN", 60
+    if path.startswith("/api/v1/intel/ip/"):
+        return "intel-ip", "INTEL_RATE_LIMIT_PER_MIN", 120
+    return "agents", "API_RATE_LIMIT_PER_MIN", 300
+
+
+def _local_rate_check(key: str, limit: int) -> tuple[bool, int]:
+    now = time.monotonic()
+    count, expires = _LOCAL_RATE_BUCKETS.get(key, (0, now + 60))
+    if expires <= now:
+        count, expires = 0, now + 60
+    count += 1
+    _LOCAL_RATE_BUCKETS[key] = (count, expires)
+    if len(_LOCAL_RATE_BUCKETS) > 10_000:
+        for stale_key, (_, stale_expiry) in list(_LOCAL_RATE_BUCKETS.items()):
+            if stale_expiry <= now:
+                _LOCAL_RATE_BUCKETS.pop(stale_key, None)
+    return count <= limit, max(1, ceil(expires - now))
+
+
+async def enforce_api_rate_limit(request: Request) -> None:
+    category, setting, default = _api_rate_policy(request.url.path)
+    limit = max(1, int(os.getenv(setting, str(default))))
+    remote_ip = request.client.host if request.client else "unknown"
+    bucket = hashlib.sha256(f"{category}|{remote_ip}".encode("utf-8")).hexdigest()
+    redis_key = f"siem:ratelimit:api:{bucket}"
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        allowed, retry_after = _local_rate_check(redis_key, limit)
+    else:
+        try:
+            count, ttl_ms = await redis_client.eval(_API_RATE_LIMIT_SCRIPT, 1, redis_key, RATE_WINDOW_MS)
+        except Exception as exc:
+            logger.exception("Shared API rate limiter is unavailable")
+            raise HTTPException(status_code=503, detail="Rate limiting is temporarily unavailable") from exc
+        allowed = int(count) <= limit
+        retry_after = max(1, ceil(int(ttl_ms) / 1000))
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="API rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 async def require_admin(principal: ApiKeyPrincipal = Depends(authenticate)) -> ApiKeyPrincipal:

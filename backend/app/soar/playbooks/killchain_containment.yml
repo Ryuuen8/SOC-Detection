@@ -1,0 +1,27 @@
+id: killchain_containment
+name: Kill-Chain Containment
+description: Enrich and collect diagnostics for critical cross-tactic activity, then require approval before containment.
+mode: approval
+trigger:
+  rule_number: 9001
+steps:
+  - id: enrich_source_ip
+    action: enrich_ip
+    description: Enrich the source IP using local IP Tracker intelligence.
+    parameters:
+      ip_field: source_ip
+  - id: collect_host_diagnostics
+    action: collect_diagnostics
+    description: Collect diagnostics from the enrolled alert host, when available.
+  - id: containment_approval
+    action: request_approval
+    description: Wait for an administrator to approve containment actions.
+  - id: block_source_ip
+    action: block_ip
+    description: Block the alert source IP after approval.
+    parameters:
+      ip_field: source_ip
+      ttl_seconds: 3600
+  - id: isolate_host
+    action: isolate_host
+    description: Isolate the alert host after approval.

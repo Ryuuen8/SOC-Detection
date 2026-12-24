@@ -19,6 +19,73 @@ _APP_RULES_DIR = Path(__file__).resolve().parents[2] / "rules"
 DEFAULT_RULES_DIR = _ROOT_RULES_DIR if _ROOT_RULES_DIR.is_dir() else _APP_RULES_DIR
 
 
+def _validate_regex_selector(selector: Any) -> None:
+    if isinstance(selector, list):
+        for item in selector:
+            _validate_regex_selector(item)
+        return
+    if not isinstance(selector, dict):
+        return
+    for field_spec, expected in selector.items():
+        uses_regex = "re" in str(field_spec).split("|")[1:] or "regex" in str(field_spec).split("|")[1:]
+        patterns = []
+        if uses_regex:
+            patterns.extend(expected if isinstance(expected, list) else [expected])
+        elif isinstance(expected, dict):
+            for key in ("re", "regex"):
+                if key in expected:
+                    value = expected[key]
+                    patterns.extend(value if isinstance(value, list) else [value])
+        for pattern in patterns:
+            try:
+                re.compile(str(pattern))
+            except re.error as exc:
+                raise ValueError(f"Invalid regex for selector {field_spec!r}: {exc}") from exc
+
+
+def compile_rule_metadata(rule: dict[str, Any]) -> dict[str, Any]:
+    field_specs: dict[str, tuple[str, frozenset[str]]] = {}
+    regexes: dict[str, re.Pattern[str]] = {}
+
+    def collect(selector: Any) -> None:
+        if isinstance(selector, list):
+            for item in selector:
+                collect(item)
+            return
+        if not isinstance(selector, dict):
+            return
+        for field_spec, expected in selector.items():
+            if not isinstance(field_spec, str):
+                continue
+            parts = field_spec.split("|")
+            modifiers = frozenset(parts[1:])
+            field_specs[field_spec] = (parts[0], modifiers)
+            patterns: list[Any] = []
+            if modifiers.intersection({"re", "regex"}):
+                patterns.extend(expected if isinstance(expected, list) else [expected])
+            if isinstance(expected, dict):
+                for modifier in ("re", "regex"):
+                    if modifier in expected:
+                        value = expected[modifier]
+                        patterns.extend(value if isinstance(value, list) else [value])
+            for pattern in patterns:
+                regexes[str(pattern)] = re.compile(str(pattern))
+
+    collect(rule.get("selection", {}))
+    for selector_name, selector in (rule.get("detection") or {}).items():
+        if selector_name != "condition":
+            collect(selector)
+    for alternate in rule.get("alternates", []):
+        if isinstance(alternate, dict):
+            collect(alternate.get("selection", {}))
+
+    return {
+        "_compiled_field_specs": field_specs,
+        "_compiled_regexes": regexes,
+        "_normalized_tactic": str(rule.get("mitre_tactic", "")).lower().replace("-", "_").replace(" ", "_"),
+    }
+
+
 class RuleDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     rule_id: str = Field(min_length=1, max_length=64)
@@ -49,6 +116,7 @@ class RuleDefinition(BaseModel):
     distinct_threshold: int | None = Field(default=None, gt=0)
     cooldown: int | None = Field(default=None, gt=0)
     response: Literal["block_source", "notify"] = "notify"
+    tool_identifier: str | None = None
     correlation_window: int | None = Field(default=None, gt=0)
     group_mode: Literal["all", "any"] = "all"
     correlation_type: str | None = None
@@ -116,6 +184,12 @@ class RuleDefinition(BaseModel):
                 raise ValueError("Sigma rules require an ATT&CK technique tag")
             if not self.logsource or not self.falsepositives or not self.references:
                 raise ValueError("Sigma rules require logsource, references, and falsepositives")
+        _validate_regex_selector(self.selection)
+        for key, selector in self.detection.items():
+            if key != "condition":
+                _validate_regex_selector(selector)
+        for alternate in self.alternates:
+            _validate_regex_selector(alternate.get("selection") if isinstance(alternate, dict) else None)
         return self
 
 
@@ -126,6 +200,7 @@ class RuleRegistry:
         self.directory = Path(directory or os.getenv("RULES_DIR", DEFAULT_RULES_DIR))
         self._lock = asyncio.Lock()
         self._rules: tuple[RuleDefinition, ...] = ()
+        self._engine_rules: tuple[dict[str, Any], ...] = ()
         self.last_error: str | None = None
 
     @property
@@ -134,10 +209,24 @@ class RuleRegistry:
 
     @property
     def engine_rules(self) -> list[dict[str, Any]]:
-        return [rule.model_dump() for rule in self._rules]
+        return [dict(rule) for rule in self._engine_rules]
 
     def public_rules(self) -> list[dict[str, Any]]:
-        return self.engine_rules
+        return [rule.model_dump() for rule in self._rules]
+
+    @staticmethod
+    def _compile_rules(rules: tuple[RuleDefinition, ...]) -> tuple[dict[str, Any], ...]:
+        engine_rules = []
+        for rule in rules:
+            item = rule.model_dump()
+            item.update(compile_rule_metadata(item))
+            engine_rules.append(item)
+        return tuple(engine_rules)
+
+    def _publish_rules(self, rules: tuple[RuleDefinition, ...]) -> None:
+        engine_rules = self._compile_rules(rules)
+        self._rules = rules
+        self._engine_rules = engine_rules
 
     def _read_files(self) -> tuple[RuleDefinition, ...]:
         paths = sorted((*self.directory.glob("*.yml"), *self.directory.glob("*.yaml")))
@@ -180,7 +269,7 @@ class RuleRegistry:
 
     async def load_initial(self) -> None:
         candidate = self._read_files()
-        self._rules = candidate
+        self._publish_rules(candidate)
         logger.info("Loaded %d detection rules from %s", len(candidate), self.directory)
 
     async def reload(self) -> dict[str, Any]:
@@ -188,6 +277,7 @@ class RuleRegistry:
             previous = self._rules
             try:
                 candidate = self._read_files()
+                engine_rules = self._compile_rules(candidate)
             except Exception as exc:
                 self.last_error = str(exc)
                 logger.error("Rejected detection rule reload; retaining previous rules: %s", exc)
@@ -198,6 +288,7 @@ class RuleRegistry:
             removed = sorted(old_by_id.keys() - new_by_id.keys())
             updated = sorted(key for key in old_by_id.keys() & new_by_id.keys() if old_by_id[key] != new_by_id[key])
             self._rules = candidate
+            self._engine_rules = engine_rules
             self.last_error = None
             logger.info("Reloaded rules: loaded=%s updated=%s removed=%s", loaded, updated, removed)
             return {"loaded": loaded, "updated": updated, "removed": removed, "rejected": []}

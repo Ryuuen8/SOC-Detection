@@ -1,0 +1,55 @@
+rules:
+  - rule_id: "9301"
+    rule_number: 9301
+    title: UEBA First-Time-Seen Host or Source IP Access
+    id: 8bc198ba-f42a-4a63-a5d4-ebd76301b801
+    status: stable
+    name: UEBA First-Time-Seen Host or Source IP Access
+    description: Detects an established user authenticating from a source IP or to a host not observed in the baseline window.
+    references:
+      - https://attack.mitre.org/techniques/T1078/
+      - https://github.com/SigmaHQ/sigma/tree/master/rules
+      - https://github.com/wazuh/wazuh-ruleset
+    logsource: {category: authentication, product: any}
+    detection:
+      selection_auth: {event.category: [authentication, auth]}
+      selection_rare: {ueba.is_rare: true}
+      condition: selection_auth and selection_rare
+    falsepositives: [Approved account use from a new location or access to a newly provisioned host.]
+    level: medium
+    tags: [attack.lateral-movement, attack.t1078, soc.ueba]
+    severity: 7
+    mitre_tactic: Lateral Movement
+    mitre_tactic_id: TA0008
+    mitre_technique: T1078
+    threshold: 1
+    cooldown: 60
+    tool_identifier: ueba-baseline-engine
+
+  - rule_id: "9302"
+    rule_number: 9302
+    title: UEBA Statistical Volume Spike
+    id: 8bc198ba-f42a-4a63-a5d4-ebd76301b802
+    status: stable
+    name: UEBA Statistical Volume Spike
+    description: Detects a behavioral volume metric more than three standard deviations from its rolling hourly baseline.
+    references:
+      - https://attack.mitre.org/techniques/T1041/
+      - https://github.com/SigmaHQ/sigma/tree/master/rules
+      - https://github.com/wazuh/wazuh-ruleset
+    logsource: {category: any, product: any}
+    detection:
+      selection_anomaly:
+        ueba.is_anomaly: true
+        ueba.anomaly_type: volume_zscore_spike
+      condition: selection_anomaly
+    falsepositives: [Authorized bulk data transfers, scheduled jobs, or unusual but legitimate process activity.]
+    level: high
+    tags: [attack.exfiltration, attack.t1041, soc.ueba]
+    severity: 11
+    mitre_tactic: Exfiltration
+    mitre_tactic_id: TA0010
+    mitre_technique: T1041
+    threshold: 1
+    cooldown: 60
+    tool_identifier: ueba-baseline-engine

@@ -1,0 +1,23 @@
+id: malicious_ioc_block
+name: Malicious IOC Block
+description: Verify source IP intelligence, require approval before blocking, and notify the configured webhook.
+mode: approval
+trigger:
+  rule_number: 9201
+  fields:
+    enrichment.source_ip.is_ioc: true
+steps:
+  - id: enrich_ioc
+    action: enrich_ip
+    description: Refresh the source IP's local threat-intelligence and GeoIP context.
+    parameters:
+      ip_field: source_ip
+  - id: block_ioc
+    action: block_ip
+    description: Request an allowlisted block for the malicious source IP after approval.
+    parameters:
+      ip_field: source_ip
+      ttl_seconds: 3600
+  - id: notify_soc
+    action: notify_webhook
+    description: Send a concise incident notification to the configured webhook.

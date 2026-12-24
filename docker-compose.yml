@@ -2,21 +2,29 @@ services:
   app:
     build: ./backend
     ports:
-      - "8000:8000"
-      - "514:514/udp"
-      - "514:514/tcp"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8000}:8000"
+      - "${SYSLOG_BIND_ADDRESS:-127.0.0.1}:${SYSLOG_HOST_PORT:-514}:5514/udp"
+      - "${SYSLOG_BIND_ADDRESS:-127.0.0.1}:${SYSLOG_HOST_PORT:-514}:5514/tcp"
     volumes:
-      - ./rules:/app/rules
+      - ./rules:/app/rules:ro
+      - ./agents:/app/agents:ro
     environment:
       REDIS_URL: redis://redis:6379/0
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-siem}:${POSTGRES_PASSWORD:-siem-local-change-me}@postgres:5432/${POSTGRES_DB:-siem}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-siem}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-siem}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-${DATABASE_POOL_SIZE:-10}}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-${DATABASE_MAX_OVERFLOW:-10}}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-${DATABASE_POOL_TIMEOUT:-30}}
       RULES_DIR: /app/rules
       SYSLOG_HOST: 0.0.0.0
-      SYSLOG_PORT: 514
+      SYSLOG_PORT: 5514
       SIEM_ALLOWLIST: ${SIEM_ALLOWLIST:-}
       BOOTSTRAP_API_KEY: ${BOOTSTRAP_API_KEY:-}
       INGEST_RATE_LIMIT_PER_MIN: ${INGEST_RATE_LIMIT_PER_MIN:-${RATE_LIMIT_PER_MINUTE:-120}}
-      MAX_PAYLOAD_BYTES: ${MAX_PAYLOAD_BYTES:-1048576}
+      API_RATE_LIMIT_PER_MIN: ${API_RATE_LIMIT_PER_MIN:-300}
+      AUTH_RATE_LIMIT_PER_MIN: ${AUTH_RATE_LIMIT_PER_MIN:-60}
+      INTEL_RATE_LIMIT_PER_MIN: ${INTEL_RATE_LIMIT_PER_MIN:-120}
+      MAX_PAYLOAD_BYTES: ${MAX_PAYLOAD_BYTES:-5242880}
+      MAX_BATCH_EVENTS: ${MAX_BATCH_EVENTS:-500}
       STREAM_WORKERS: ${STREAM_WORKERS:-2}
       # Agent availability remains visible in the registry; keep health notices
       # out of the attack-alert queue by default.
@@ -34,6 +42,10 @@ services:
       IP_GEO_CACHE_TTL_SECONDS: ${IP_GEO_CACHE_TTL_SECONDS:-86400}
       CUSTOM_IOC_FEED_PATH: ${CUSTOM_IOC_FEED_PATH:-}
       THREATFOX_AUTH_KEY: ${THREATFOX_AUTH_KEY:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      SOAR_AUTO_EXECUTE: ${SOAR_AUTO_EXECUTE:-false}
+      ALLOW_ACTIVE_RESPONSE: ${ALLOW_ACTIVE_RESPONSE:-false}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
     networks:
       - default
       - ssh_lab
@@ -43,11 +55,21 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 30s
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     volumes:
       - redis_data:/data
+    cpus: 0.5
+    mem_limit: 384m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -56,12 +78,15 @@ services:
     restart: unless-stopped
   postgres:
     image: postgres:16-alpine
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50", "-c", "work_mem=4MB", "-c", "effective_cache_size=384MB"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-siem}
       POSTGRES_USER: ${POSTGRES_USER:-siem}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-siem-local-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    cpus: 1.0
+    mem_limit: 768m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -76,22 +101,31 @@ services:
       - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-keycloak-admin-change-me}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
       KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8080}
       KC_HOSTNAME_STRICT: "false"
+      JAVA_OPTS_APPEND: "-Xms256m -Xmx512m"
     volumes:
       - keycloak_data:/opt/keycloak/data
       - ./infra/keycloak/realm-soc-platform.json:/opt/keycloak/data/import/realm-soc-platform.json:ro
     restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
   ssh-test:
     profiles: ["lab"]
     build:
       context: ./lab/sshd
     environment:
       LAB_SSH_USER: ${LAB_SSH_USER:-siemtest}
-      LAB_SSH_PASSWORD: ${LAB_SSH_PASSWORD:-change-this-lab-password}
+      LAB_SSH_PASSWORD: ${LAB_SSH_PASSWORD:-}
     networks:
       - ssh_lab
     restart: unless-stopped

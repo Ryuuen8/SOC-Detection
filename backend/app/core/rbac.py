@@ -90,7 +90,7 @@ async def validate_oidc_token(token: str) -> Principal:
             if jwk is None:
                 raise ValueError("No matching OIDC signing key")
             key = jwt.PyJWK.from_dict(jwk).key
-        claims = jwt.decode(token, key, algorithms=[algorithm], audience=audience, issuer=issuer, options={"require": ["exp", "iss", "aud", "sub"]})
+        claims = jwt.decode(token, key, algorithms=[algorithm], audience=audience, issuer=issuer, options={"require": ["exp", "iss", "aud"]})
         role_claim = os.getenv("OIDC_ROLE_CLAIM", "realm_access.roles")
         roles = _read_claim(claims, role_claim) or []
         roles = set(roles if isinstance(roles, list) else [roles])
@@ -100,9 +100,10 @@ async def validate_oidc_token(token: str) -> Principal:
         scopes: set[str] = set()
         for role in roles:
             scopes.update(ROLE_SCOPES.get(str(role), ()))
-        username = claims.get("preferred_username") or claims.get("name") or str(claims["sub"])
+        username = claims.get("preferred_username") or claims.get("name") or claims.get("azp") or "oidc-user"
+        sub = claims.get("sub") or claims.get("azp") or "oidc-user"
         return Principal(agent_id=None, source_name=str(username), is_admin="agent:admin" in scopes,
-                         key_hash="oidc:" + str(claims["sub"]), scopes=frozenset(scopes), principal_type="oidc",
+                         key_hash="oidc:" + str(sub), scopes=frozenset(scopes), principal_type="oidc",
                          username=str(username), email=claims.get("email"),
                          roles=tuple(sorted(str(role) for role in roles if str(role).startswith("soc-"))))
     except HTTPException:

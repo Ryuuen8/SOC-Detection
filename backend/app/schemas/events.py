@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
+
+FIELD_ALIASES = {
+    "event.category": "event_category",
+    "event.outcome": "event_outcome",
+    "event.action": "event_action",
+    "event.code": "event_code",
+}
+
+
+@lru_cache(maxsize=512)
+def _field_path_parts(path: str) -> tuple[str, ...]:
+    return tuple(FIELD_ALIASES.get(piece, piece) for piece in path.split("."))
 
 
 class Host(BaseModel):
@@ -24,6 +37,8 @@ class Destination(BaseModel):
 class Network(BaseModel):
     protocol: Literal["tcp", "udp", "icmp", "http"] | None = None
     tcp_flags: str | None = None
+    bytes: int | None = None
+    bytes_sent: int | None = None
 
 
 class DNS(BaseModel):
@@ -107,20 +122,19 @@ class SecurityEvent(BaseModel):
     raw_log: str = ""
     labels: dict[str, Any] = Field(default_factory=dict)
     enrichment: dict[str, Any] = Field(default_factory=dict)
+    ueba: dict[str, Any] = Field(default_factory=dict)
 
     def field_value(self, path: str) -> Any:
-        aliases = {"event.category": "event_category", "event.outcome": "event_outcome", "event.action": "event_action", "event.code": "event_code"}
         if path in {"registry.target_object", "registry.details"}:
             return getattr(self.registry, path.split(".", 1)[1], None)
         if path == "dns.question.name":
             return self.dns.query_name
         if path == "dns.question.type":
             return self.dns.query_type
-        if path in aliases:
-            return getattr(self, aliases[path], None)
+        if path in FIELD_ALIASES:
+            return getattr(self, FIELD_ALIASES[path], None)
         current: Any = self
-        for piece in path.split("."):
-            piece = aliases.get(piece, piece)
+        for piece in _field_path_parts(path):
             current = current.get(piece) if isinstance(current, dict) else getattr(current, piece, None)
         return current
 
@@ -148,6 +162,7 @@ class Alert(BaseModel):
     status: str = "open"
     response: dict[str, Any] | None = None
     enrichment: dict[str, Any] = Field(default_factory=dict)
+    ueba: dict[str, Any] = Field(default_factory=dict)
     ioc_matched: bool = False
     triage_status: str = "new"
     assigned_to: str | None = None

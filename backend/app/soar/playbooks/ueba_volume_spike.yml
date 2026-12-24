@@ -1,0 +1,16 @@
+id: ueba_volume_spike
+name: UEBA Volume Spike Investigation
+description: Capture host diagnostics and document the statistical baseline context on the alert.
+mode: approval
+trigger:
+  rule_number: 9302
+  fields:
+    ueba.is_anomaly: true
+    ueba.anomaly_type: volume_zscore_spike
+steps:
+  - id: snapshot_host_diagnostics
+    action: collect_diagnostics
+    description: Capture a diagnostic snapshot from the alert host.
+  - id: mark_investigating
+    action: update_triage
+    description: Move the alert to investigating and attach its z-score and baseline statistics.

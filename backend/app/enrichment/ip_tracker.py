@@ -68,54 +68,86 @@ def _local_geo(ip: str, base: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def classify_and_enrich_ips(ips: list[str], redis_client: Any) -> dict[str, dict[str, Any]]:
+    """Classify a small IP set with batched cache and IOC lookups."""
+    normalized = list(dict.fromkeys(str(ipaddress.ip_address(ip)) for ip in ips))
+    results = {ip: classify_ip(ip) for ip in normalized}
+    if not normalized:
+        return results
+    if redis_client is None:
+        for ip, base in results.items():
+            if base["is_public"]:
+                base.update(_local_geo(ip, base))
+        return results
+
+    public_ips = [ip for ip in normalized if results[ip]["is_public"]]
+    pipeline = redis_client.pipeline(transaction=False)
+    for ip in public_ips:
+        pipeline.get(f"ip:geo:{ip}")
+    for ip in normalized:
+        pipeline.get(f"ioc:ip:{ip}")
+    cached_values = await pipeline.execute()
+    cached_geo = dict(zip(public_ips, cached_values[:len(public_ips)]))
+    cached_iocs = dict(zip(normalized, cached_values[len(public_ips):]))
+    geo_writes = []
+
+    for ip, base in results.items():
+        cached = cached_geo.get(ip)
+        if base["is_public"]:
+            if cached:
+                if isinstance(cached, bytes):
+                    cached = cached.decode("utf-8")
+                try:
+                    cached_metadata = json.loads(cached)
+                    if isinstance(cached_metadata, dict):
+                        base.update(cached_metadata)
+                except (TypeError, json.JSONDecodeError):
+                    pass
+            else:
+                base.update(_local_geo(ip, base))
+                geo_writes.append((f"ip:geo:{ip}", json.dumps(base, separators=(",", ":"))))
+
+        ioc = cached_iocs.get(ip)
+        if ioc:
+            if isinstance(ioc, bytes):
+                ioc = ioc.decode("utf-8")
+            try:
+                metadata = json.loads(ioc)
+            except (TypeError, json.JSONDecodeError):
+                metadata = {}
+            base.update({
+                "is_ioc": True, "ioc_feed": metadata.get("feed"),
+                "threat_type": metadata.get("threat_type"),
+                "malware_family": metadata.get("malware_family"),
+                "ioc_confidence": metadata.get("confidence"), "reputation": "malicious",
+            })
+
+    if geo_writes:
+        write_pipeline = redis_client.pipeline(transaction=False)
+        for key, value in geo_writes:
+            write_pipeline.set(key, value, ex=GEO_CACHE_TTL_SECONDS)
+        await write_pipeline.execute()
+    return results
+
+
 async def classify_and_enrich_ip(ip: str, redis_client: Any) -> dict[str, Any]:
     """Return local classification, optional local GeoIP, and O(1) IOC metadata."""
-    address = ipaddress.ip_address(ip)
-    normalized = str(address)
-    base = classify_ip(normalized)
-    if base["is_public"]:
-        cache_key = f"ip:geo:{normalized}"
-        cached = await redis_client.get(cache_key) if redis_client is not None else None
-        if cached:
-            if isinstance(cached, bytes):
-                cached = cached.decode("utf-8")
-            try:
-                cached_metadata = json.loads(cached)
-                if isinstance(cached_metadata, dict):
-                    base.update(cached_metadata)
-            except (TypeError, json.JSONDecodeError):
-                pass
-        else:
-            base.update(_local_geo(normalized, base))
-            if redis_client is not None:
-                await redis_client.set(cache_key, json.dumps(base, separators=(",", ":")), ex=GEO_CACHE_TTL_SECONDS)
-    ioc = None
-    if redis_client is not None:
-        ioc = await redis_client.get(f"ioc:ip:{normalized}")
-    if ioc:
-        if isinstance(ioc, bytes):
-            ioc = ioc.decode("utf-8")
-        try:
-            metadata = json.loads(ioc)
-        except (TypeError, json.JSONDecodeError):
-            metadata = {}
-        base.update({
-            "is_ioc": True, "ioc_feed": metadata.get("feed"),
-            "threat_type": metadata.get("threat_type"),
-            "malware_family": metadata.get("malware_family"),
-            "ioc_confidence": metadata.get("confidence"), "reputation": "malicious",
-        })
-    return base
+    normalized = str(ipaddress.ip_address(ip))
+    return (await classify_and_enrich_ips([normalized], redis_client))[normalized]
 
 
 async def enrich_event(event: Any, redis_client: Any) -> Any:
     enrichment: dict[str, Any] = {}
+    addresses = {}
     for field in ("source", "destination"):
         ip = getattr(getattr(event, field, None), "ip", None)
         if ip:
             try:
-                enrichment[f"{field}_ip"] = await classify_and_enrich_ip(ip, redis_client)
+                addresses[field] = str(ipaddress.ip_address(ip))
             except ValueError:
                 continue
+    metadata = await classify_and_enrich_ips(list(addresses.values()), redis_client)
+    for field, ip in addresses.items():
+        enrichment[f"{field}_ip"] = metadata[ip]
     event.enrichment = enrichment
     return event

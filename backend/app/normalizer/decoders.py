@@ -381,7 +381,7 @@ def _from_mapping(data: dict[str, Any], raw: str) -> SecurityEvent:
         host={"name": data.get("host.name", host.get("name", data.get("hostname", data.get("host_name", data.get("Computer"))))), "os": data.get("host.os", host.get("os", data.get("os")))},
         source={"ip": data.get("source.ip", source.get("ip", client.get("ip", data.get("remote_addr", data.get("src_ip", data.get("source_ip"))))))},
         destination={"ip": data.get("destination.ip", dest.get("ip", data.get("dst_ip", data.get("destination_ip")))), "port": port},
-        network={"protocol": data.get("network.protocol", net.get("protocol", data.get("protocol"))), "tcp_flags": data.get("network.tcp_flags", net.get("tcp_flags", data.get("tcp_flags")))},
+        network={"protocol": data.get("network.protocol", net.get("protocol", data.get("protocol"))), "tcp_flags": data.get("network.tcp_flags", net.get("tcp_flags", data.get("tcp_flags"))), "bytes": data.get("network.bytes", net.get("bytes")), "bytes_sent": data.get("network.bytes_sent", net.get("bytes_sent"))},
         dns={
             "query_name": data.get("dns.question.name", dns_question.get("name", data.get("dns.query_name", dns.get("query_name", data.get("query_name", data.get("query")))))),
             "query_type": data.get("dns.question.type", dns_question.get("type", data.get("dns.query_type", dns.get("query_type", data.get("query_type", data.get("qtype")))))),

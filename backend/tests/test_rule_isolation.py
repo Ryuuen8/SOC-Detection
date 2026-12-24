@@ -163,7 +163,7 @@ async def test_every_standalone_rule_has_one_full_engine_fixture(redis_store):
         primary_ids = {alert.rule_id for alert in emitted if alert.rule_id != "9001"}
         if primary_ids != {rule_id}:
             failures.append(f"{rule_id}: expected only itself, emitted {sorted(primary_ids)}")
-        elif any(alert.rule_number != int(rule_id) or alert.detected_tool != ("threat-intel-ioc" if rule_id == "9201" else identify_tool(fixture)) for alert in emitted if alert.rule_id == rule_id):
+        elif any(alert.rule_number != int(rule_id) or alert.detected_tool != ("threat-intel-ioc" if rule_id == "9201" else "ueba-baseline-engine" if rule_id in {"9301", "9302"} else identify_tool(fixture)) for alert in emitted if alert.rule_id == rule_id):
             mismatches = [(alert.rule_id, alert.rule_number, alert.detected_tool) for alert in emitted if alert.rule_id == rule_id]
             failures.append(f"{rule_id}: alert identity or detected_tool did not match its fixture; expected number={rule_id}, tool={identify_tool(fixture)!r}, got={mismatches!r}")
     expected = {
@@ -192,7 +192,7 @@ async def test_all_runtime_rule_files_load_and_rule_identity_is_available(redis_
     assert {str(rule["rule_id"]) for rule in rules} >= {
         "1001", "2001", "3001", "4001", "5001", "6001", "7001", "8001",
         "8101", "8201", "8301", "8401", "8501", "8601", "9001", "9101",
-        "9201",
+        "9201", "9301", "9302",
     }
     assert len({rule["rule_id"] for rule in rules}) == len(rules)
     assert len({rule.get("id") for rule in rules if rule.get("id")}) == len([rule for rule in rules if rule.get("id")])

@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useState} from 'react'
 import {createAgentAction,getAgentActions,getAgentConfig,getAgentGroupConfig,putAgentConfig,putAgentGroupConfig} from '../api/client.js'
+import useVisibilityInterval from '../hooks/useVisibilityInterval.js'
 
 const when=value=>value?new Date(value).toLocaleString():'—'
 const ACTIONS=['block_ip','unblock_ip','kill_process','isolate_host','release_host','collect_diagnostics']
@@ -22,7 +23,8 @@ export function AgentConfigPolicy({agent,onForbidden}){
 export function AgentActiveResponse({agent,onForbidden}){
  const[action,setAction]=useState('collect_diagnostics'),[target,setTarget]=useState(''),[ttl,setTtl]=useState('3600'),[history,setHistory]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
  const load=useCallback(async()=>{try{setHistory(await getAgentActions(agent.agent_id));setError('')}catch(e){if(e.status===403)onForbidden?.('read');setError(message(e))}},[agent.agent_id,onForbidden])
- useEffect(()=>{load();const timer=setInterval(load,5000);return()=>clearInterval(timer)},[load])
+ useEffect(()=>{load()},[load])
+ useVisibilityInterval(load,5000)
  const dispatch=async()=>{setBusy(true);setError('');setNotice('');try{let parameters={};if(['block_ip','unblock_ip'].includes(action)){if(!validIp(target))throw new Error('Enter a valid IPv4 or IPv6 address.');parameters={ip:target.trim()};if(action==='block_ip')parameters.ttl_seconds=Number(ttl)}else if(action==='kill_process'){const pid=Number(target);if(Number.isInteger(pid)&&pid>0)parameters={pid};else if(/^[A-Za-z0-9_.:-]{1,128}$/.test(target))parameters={target};else throw new Error('Enter a positive PID or a valid process name.')}const task=await createAgentAction(agent.agent_id,{action,parameters});setNotice(`Dispatched ${action} · task ${task.task_id}`);setTarget('');await load()}catch(e){if(e.status===403)onForbidden?.('write');setError(message(e))}finally{setBusy(false)}}
  return <section className="drawer-section agent-config-response"><div className="edit-heading"><h3>Dispatch safe response action</h3><button className="text-button" onClick={load}>Refresh history</button></div><div className="agent-dispatch-form"><label>Action<select value={action} onChange={e=>{setAction(e.target.value);setTarget('')}}>{ACTIONS.map(value=><option key={value}>{value}</option>)}</select></label>{['block_ip','unblock_ip','kill_process'].includes(action)&&<label>{action==='kill_process'?'PID or process name':'IPv4 / IPv6 address'}<input value={target} onChange={e=>setTarget(e.target.value)} placeholder={action==='kill_process'?'e.g. 4812 or suspicious.exe':'e.g. 198.51.100.8'}/></label>}{action==='block_ip'&&<label>Block duration (seconds)<input type="number" min="1" max="86400" value={ttl} onChange={e=>setTtl(e.target.value)}/></label>}<button className="button primary" disabled={busy} onClick={dispatch}>{busy?'Dispatching…':'Dispatch action'}</button></div>
   {error&&<div className="agent-error" role="alert">{error}</div>}{notice&&<div className="agent-response-notice" role="status">{notice}</div>}
